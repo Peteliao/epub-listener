@@ -1841,3 +1841,489 @@
 一样 yi2 yang4
 一天 yi4 tian1
 一边 yi4 bian1
+
+# 2026-11-29 第十四轮整书审计：误读按词族修复，三声连读沿用 3+3 → 2+3。
+# 啜、颇只有唯一标准读音，按单字词族纠正；幢的量词义由「一幢」等整词保护。
+啜 chuo4
+颇 po1
+哪个 na3 ge4
+供述 gong4 shu4
+供出 gong4 chu1
+倒不 dao3 bu4
+倒也 dao2 ye3
+倒不是 dao3 bu2 shi4
+倒像 dao3 xiang4
+另当别论 ling4 dang1 bie2 lun4
+当一回事 dang1 yi2 hui2 shi4
+不当一回事 bu2 dang1 yi2 hui2 shi4
+一回 yi2 hui2
+一回答 yi2 hui2 da2
+了如指掌 liao3 ru2 zhi3 zhang3
+一通 yi4 tong1
+第一通 di4 yi1 tong1
+分专业 fen1 zhuan1 ye4
+一饮而尽 yi4 yin3 er2 jin4
+尽可能 jin2 ke3 neng2
+看似 kan4 si4
+似早已 si4 zao3 yi3
+似已 si4 yi3
+剥下 bao1 xia4
+剥开 bao1 kai1
+调配 tiao2 pei4
+寻思 xun2 si1
+弹烟灰 tan2 yan1 hui1
+弹灰 tan2 hui1
+弹去 tan2 qu4
+弹掉 tan2 diao4
+吸着 xi1 zhe
+不干净 bu2 gan1 jing4
+不干燥 bu2 gan1 zao4
+不干爽 bu2 gan1 shuang3
+不干不净 bu2 gan1 bu4 jing4
+干一杯 gan1 yi4 bei1
+泄露 xie4 lu4
+道馆 dao4 guan3
+仔仔细细 zi2 zi3 xi4 xi4
+一幢 yi2 zhuang4
+一斗 yi4 dou3
+两斗 liang2 dou3
+三斗 san1 dou3
+东摇西晃 dong1 yao2 xi1 huang4
+撇嘴 pie3 zui3
+影片 ying3 pian4
+脏脏的 zang1 zang1 de
+闷哼 men1 heng1
+二十多载 er4 shi2 duo1 zai3
+门把 men2 ba3
+
+# 2026-11-29 第十五轮多书整书审计：按词族修复最长匹配抢词、语义与简繁异读。
+# 右侧词会获得零宽保护边界；「和面」「国都」「在行」「道长」「地和」的原有义项不整体改写。
+# 最长匹配抢词保护：和/面、和/药、和/功能词、在/行、各国/都、一道/长长。
+面壁者 mian4 bi4 zhe3
+面孔 mian4 kong3
+面积 mian4 ji1
+面積 mian4 ji1
+面试 mian4 shi4
+面臨 mian4 lin2
+面临 mian4 lin2
+和面部 he2 mian4 bu4
+面容 mian4 rong2
+面子 mian4 zi
+药剂师 yao4 ji4 shi1
+藥劑師 yao4 ji4 shi1
+药剂学 yao4 ji4 xue2
+藥劑學 yao4 ji4 xue2
+药袋 yao4 dai4
+藥袋 yao4 dai4
+药品 yao4 pin3
+藥品 yao4 pin3
+药物 yao4 wu4
+藥物 yao4 wu4
+药店 yao4 dian4
+藥店 yao4 dian4
+药材 yao4 cai2
+藥材 yao4 cai2
+药方 yao4 fang1
+藥方 yao4 fang1
+药膏 yao4 gao1
+藥膏 yao4 gao1
+药水 yao4 shui3
+藥水 yao4 shui3
+药丸 yao4 wan2
+藥丸 yao4 wan2
+药效 yao4 xiao4
+藥效 yao4 xiao4
+各国 ge4 guo2
+各國 ge4 guo2
+行李 xing2 li3
+行李箱 xing2 li3 xiang1
+行星 xing2 xing1
+行为 xing2 wei2
+行為 xing2 wei2
+行程 xing2 cheng2
+行动 xing2 dong4
+行動 xing2 dong4
+行驶 xing2 shi3
+行駛 xing2 shi3
+进行 jin4 xing2
+進行 jin4 xing2
+执行 zhi2 xing2
+執行 zhi2 xing2
+实行 shi2 xing2
+實行 shi2 xing2
+行政 xing2 zheng4
+运行 yun4 xing2
+運行 yun4 xing2
+行使 xing2 shi3
+行业 hang2 ye4
+行業 hang2 ye4
+行进 xing2 jin4
+行進 xing2 jin4
+长长 chang2 chang2
+長長 chang2 chang2
+和你 he2 ni3
+和我 he2 wo3
+和她 he2 ta1
+和他 he2 ta1
+和这 he2 zhe4
+和這 he2 zhe4
+和那 he2 na4
+和每 he2 mei3
+和各 he2 ge4
+和某 he2 mou3
+和一只 he2 yi4 zhi1
+一隻 yi4 zhi1
+一只 yi4 zhi1
+和一个 he2 yi2 ge4
+和一人 he2 yi4 ren2
+和一行 he2 yi4 hang2
+和一行人 he2 yi4 xing2 ren2
+和一卷 he2 yi4 juan3
+和一场 he2 yi4 chang3
+和一批 he2 yi4 pi1
+和一路 he2 yi4 lu4
+和一生 he2 yi4 sheng1
+和一般 he2 yi4 ban1
+和一些 he2 yi4 xie1
+和一切 he2 yi2 qie4
+和一部分 he2 yi2 bu4 fen4
+和一点 he2 yi4 dian3
+和一方面 he2 yi4 fang1 mian4
+和一开始 he2 yi4 kai1 shi3
+和一直 he2 yi4 zhi2
+和一旦 he2 yi2 dan4
+和一成不变 he2 yi4 cheng2 bu2 bian4
+和一次 he2 yi2 ci4
+和一系列 he2 yi2 xi4 lie4
+和一同 he2 yi4 tong2
+和一致 he2 yi2 zhi4
+和許 he2 xu3
+和许 he2 xu3
+和任 he2 ren4
+和其 he2 qi2
+和另 he2 ling4
+和此 he2 ci3
+和不 he2 bu4
+和上层 he2 shang4 ceng2
+和上層 he2 shang4 ceng2
+和下层 he2 xia4 ceng2
+和下層 he2 xia4 ceng2
+和上面 he2 shang4 mian4
+和下面 he2 xia4 mian4
+和上述 he2 shang4 shu4
+和以下 he2 yi3 xia4
+
+# 行、长、重、弹、佛、只、幢、尽、框等按语义族区分，保留相反义项。
+一行 yi4 hang2
+一行人 yi4 xing2 ren2
+一行队伍 yi4 xing2 dui4 wu3
+一行车队 yi4 xing2 che1 dui4
+一行长龙 yi4 xing2 chang2 long2
+一行三人 yi4 xing2 san1 ren2
+兩行 liang3 hang2
+四人同行 si4 ren2 tong2 xing2
+三人同行 san1 ren2 tong2 xing2
+一同同行 yi4 tong2 tong2 xing2
+结伴同行 jie4 ban4 tong2 xing2
+結伴同行 jie4 ban4 tong2 xing2
+同行者 tong2 xing2 zhe3
+同行人 tong2 xing2 ren2
+同行 tong2 hang2
+同行的競爭 tong2 hang2 de jing4 zheng1
+同行的竞争 tong2 hang2 de jing4 zheng1
+内行 nei4 hang2
+內行 nei4 hang2
+在行 zai4 hang2
+较长 jiao4 chang2
+較長 jiao4 chang2
+段长达 duan4 chang2 da2
+段長達 duan4 chang2 da2
+段长短 duan4 chang2 duan3
+段長短 duan4 chang2 duan3
+段长为 duan4 chang2 wei2
+段長為 duan4 chang2 wei2
+段长是 duan4 chang2 shi4
+段長是 duan4 chang2 shi4
+段长度 duan4 chang2 du4
+段長度 duan4 chang2 du4
+很長 hen3 chang2
+不长的 bu4 chang2 de
+不長的 bu4 chang2 de
+漫长 man4 chang2
+漫長 man4 chang2
+冗长 rong3 chang2
+冗長 rong3 chang2
+深长 shen1 chang2
+深長 shen1 chang2
+长处 chang2 chu4
+長處 chang2 chu4
+长度 chang2 du4
+長度 chang2 du4
+长戟 chang2 ji3
+長戟 chang2 ji3
+一重 yi4 chong2
+兩重 liang3 chong2
+两重 liang3 chong2
+四重 si4 chong2
+多重 duo1 chong2
+多重要 duo1 zhong4 yao4
+一重重 yi4 chong2 chong2
+格栅 ge2 shan1
+格柵 ge2 shan1
+匱乏 kui4 fa2
+借此 jie4 ci3
+藉此 jie4 ci3
+弹指 tan2 zhi3
+彈指 tan2 zhi3
+拨弹 bo1 tan2
+撥彈 bo1 tan2
+弹出 tan2 chu1
+彈出 tan2 chu1
+弹星者 tan2 xing1 zhe3
+彈星者 tan2 xing1 zhe3
+信佛 xin4 fo2
+佛语 fo2 yu3
+佛號 fo2 hao4
+佛号 fo2 hao4
+佛徒 fo2 tu2
+两只 liang3 zhi1
+兩隻 liang3 zhi1
+三只 san1 zhi1
+四只 si4 zhi1
+五只 wu3 zhi1
+这只 zhe4 zhi1
+這隻 zhe4 zhi1
+这只是 zhe4 zhi3 shi4
+这只是一 zhe4 zhi1 shi4 yi2
+那只 na4 zhi1
+那只是 na4 zhi3 shi4
+那只是一 na4 zhi1 shi4 yi2
+每只 mei3 zhi1
+每只是 mei3 zhi3 shi4
+每只是一 mei3 zhi1 shi4 yi2
+数只 shu4 zhi1
+數隻 shu4 zhi1
+数只是 shu4 zhi3 shi4
+数只是一 shu4 zhi1 shi4 yi2
+哪只 na3 zhi1
+哪只是 na3 zhi3 shi4
+哪只是一 na3 zhi1 shi4 yi2
+另一只 ling4 yi4 zhi1
+另一隻 ling4 yi4 zhi1
+另一只是 ling4 yi4 zhi3 shi4
+另一只是一 ling4 yi4 zhi1 shi4 yi2
+这幢 zhe4 zhuang4
+那幢 na4 zhuang4
+每幢 mei3 zhuang4
+几幢 ji3 zhuang4
+兩幢 liang3 zhuang4
+两幢 liang3 zhuang4
+三幢 san1 zhuang4
+幢楼 zhuang4 lou2
+幢房 zhuang4 fang2
+幢建筑 zhuang4 jian4 zhu4
+问卷 wen4 juan4
+問卷 wen4 juan4
+咆哮 pao2 xiao4
+山脊 shan1 ji3
+脊柱 ji3 zhu4
+燃尽 ran2 jin4
+應盡 ying1 jin4
+应尽 ying1 jin4
+尽我 jin4 wo3
+盡我 jin4 wo3
+尽我所能 jin4 wo3 suo3 neng2
+盡我所能 jin4 wo3 suo3 neng2
+用尽 yong4 jin4
+用盡 yong4 jin4
+尽力 jin4 li4
+盡力 jin4 li4
+无尽 wu2 jin4
+無盡 wu2 jin4
+耗尽 hao4 jin4
+耗盡 hao4 jin4
+穷尽 qiong2 jin4
+窮盡 qiong2 jin4
+尽头 jin4 tou2
+盡頭 jin4 tou2
+尽心 jin4 xin1
+盡心 jin4 xin1
+尽职 jin4 zhi2
+盡職 jin4 zhi2
+尽责 jin4 ze2
+盡責 jin4 ze2
+框架 kuang4 jia4
+画框 hua4 kuang4
+畫框 hua4 kuang4
+相框 xiang4 kuang4
+镜框 jing4 kuang4
+鏡框 jing4 kuang4
+门框 men2 kuang4
+門框 men2 kuang4
+窗框 chuang1 kuang4
+边框 bian1 kuang4
+邊框 bian1 kuang4
+外框 wai4 kuang4
+
+# 当前词表或外部词组表确认的声调误读；三声连读遵循 3+3 → 2+3。
+当天 dang1 tian1
+當天 dang1 tian1
+当晚 dang1 wan3
+當晚 dang1 wan3
+当夜 dang1 ye4
+當夜 dang1 ye4
+应该 ying1 gai1
+應該 ying1 gai1
+分子 fen1 zi3
+分子式 fen1 zi3 shi4
+分子生物学 fen1 zi3 sheng1 wu4 xue2
+分子生物學 fen1 zi3 sheng1 wu4 xue2
+恐怖分子 kong3 bu4 fen1 zi3
+积极分子 ji1 ji2 fen1 zi3
+積極分子 ji1 ji2 fen1 zi3
+一分子 yi4 fen1 zi3
+逮捕 dai4 bu3
+空格 kong4 ge2
+夹克 jia1 ke4
+夾克 jia1 ke4
+夹克衫 jia1 ke4 shan1
+夾克衫 jia1 ke4 shan1
+提供 ti2 gong4
+文件夹 wen2 jian4 jia1
+文件夾 wen2 jian4 jia1
+少不了 shao3 bu4 liao3
+转盘 zhuan4 pan2
+轉盤 zhuan4 pan2
+转动 zhuan3 dong4
+轉動 zhuan3 dong4
+转速 zhuan3 su4
+轉速 zhuan3 su4
+运转 yun4 zhuan4
+運轉 yun4 zhuan4
+散户 san3 hu4
+散戶 san3 hu4
+甚于 shen4 yu2
+甚於 shen4 yu2
+企划 qi3 hua4
+企劃 qi3 hua4
+等离子体 deng3 li2 zi3 ti3
+等離子體 deng3 li2 zi3 ti3
+相扑 xiang1 pu1
+相撲 xiang1 pu1
+眩晕 xuan4 yun4
+眩暈 xuan4 yun4
+抛撒 pao1 sa3
+拋撒 pao1 sa3
+小数点 xiao3 shu4 dian3
+小數點 xiao3 shu4 dian3
+果干 guo3 gan1
+果乾 guo3 gan1
+滿身大汗 man3 shen1 da4 han4
+婚丧喜庆 hun1 sang4 xi3 qing4
+婚喪喜慶 hun1 sang4 xi3 qing4
+惨不忍睹 can3 bu4 ren3 du3
+慘不忍睹 can3 bu4 ren3 du3
+皮包骨头 pi2 bao1 gu3 tou
+皮包骨頭 pi2 bao1 gu3 tou
+挨打 ai1 da3
+挨饿 ai1 e4
+挨餓 ai1 e4
+挨骂 ai1 ma4
+挨罵 ai1 ma4
+作弄 zuo4 nong4
+与世无争 yu3 shi4 wu2 zheng1
+與世無爭 yu3 shi4 wu2 zheng1
+虎头虎脑 hu3 tou2 hu2 nao3
+虎頭虎腦 hu3 tou2 hu2 nao3
+辗转 zhan3 zhuan3
+輾轉 zhan3 zhuan3
+
+# 繁体多音字按语义族补齐；单字回退经常命中另一义项。
+认为 ren4 wei2
+認為 ren4 wei2
+称为 cheng1 wei2
+稱為 cheng1 wei2
+作为 zuo4 wei2
+作為 zuo4 wei2
+成为 cheng2 wei2
+成為 cheng2 wei2
+视为 shi4 wei2
+視為 shi4 wei2
+以为 yi3 wei2
+以為 yi3 wei2
+人为 ren2 wei2
+人為 ren2 wei2
+更为 geng4 wei2
+更為 geng4 wei2
+较为 jiao4 wei2
+較為 jiao4 wei2
+深为 shen1 wei2
+深為 shen1 wei2
+有为 you3 wei2
+有為 you3 wei2
+为生 wei2 sheng1
+為生 wei2 sheng1
+为政 wei2 zheng4
+為政 wei2 zheng4
+为主 wei2 zhu3
+為主 wei2 zhu3
+为首 wei2 shou3
+為首 wei2 shou3
+化敌为友 hua4 di2 wei2 you3
+化敵為友 hua4 di2 wei2 you3
+以退为进 yi3 tui4 wei2 jin4
+以退為進 yi3 tui4 wei2 jin4
+合而为一 he2 er2 wei2 yi1
+合而為一 he2 er2 wei2 yi1
+混为一体 hun4 wei2 yi4 ti3
+混為一體 hun4 wei2 yi4 ti3
+融为一体 rong2 wei2 yi4 ti3
+融為一體 rong2 wei2 yi4 ti3
+无所作为 wu2 suo3 zuo4 wei2
+無所作為 wu2 suo3 zuo4 wei2
+所作所为 suo3 zuo4 suo3 wei2
+所作所為 suo3 zuo4 suo3 wei2
+为所欲为 wei2 suo3 yu4 wei2
+為所欲為 wei2 suo3 yu4 wei2
+百善孝为先 bai3 shan4 xiao4 wei2 xian1
+百善孝為先 bai3 shan4 xiao4 wei2 xian1
+处理 chu2 li3
+處理 chu2 li3
+独处 du2 chu3
+獨處 du2 chu3
+处境 chu3 jing4
+處境 chu3 jing4
+处罚 chu3 fa2
+處罰 chu3 fa2
+处于 chu3 yu2
+處於 chu3 yu2
+处世 chu3 shi4
+處世 chu3 shi4
+处事 chu3 shi4
+處事 chu3 shi4
+处以 chu2 yi3
+處以 chu2 yi3
+间接 jian4 jie1
+間接 jian4 jie1
+相间 xiang1 jian4
+相間 xiang1 jian4
+间谍 jian4 die2
+間諜 jian4 die2
+间隔 jian4 ge2
+間隔 jian4 ge2
+间奏 jian4 zou4
+間奏 jian4 zou4
+间奏曲 jian4 zou4 qu3
+間奏曲 jian4 zou4 qu3
+间色 jian4 se4
+間色 jian4 se4
+无间 wu2 jian4
+無間 wu2 jian4
+反间 fan3 jian4
+反間 fan3 jian4
+反间计 fan3 jian4 ji4
+反間計 fan3 jian4 ji4
+业绩 ye4 ji4
+業績 ye4 ji4
+成绩 cheng2 ji4
+成績 cheng2 ji4

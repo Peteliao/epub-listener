@@ -148,7 +148,7 @@ function readingAt(text: string, char: string, occurrence = 1): string {
 describe('polyphone overlay', () => {
   it('uses the word-plus-phones format with one phone per character', () => {
     expect(overlay.size).toBeGreaterThan(150)
-    const singleCharAllowed = new Map([['得', 'de']])
+    const singleCharAllowed = new Map([['得', 'de'], ['啜', 'chuo4'], ['颇', 'po1']])
     const offenders: string[] = []
     for (const [word, reading] of overlay) {
       const chars = Array.from(word)
@@ -584,14 +584,16 @@ describe('polyphone overlay', () => {
     expect(overlay.get('一行小字')).toBe('yi4 hang2 xiao3 zi4')
     expect(overlay.get('一行很小的字')).toBe('yi4 hang2 hen2 xiao3 de zi4')
     expect(overlay.get('那一行')).toBe('na4 yi4 hang2')
-    // The group sense (“一行三人”) must keep its existing reading.
-    expect(effective.get('一行')).toBe('yi4 xing2')
+    expect(overlay.get('一行')).toBe('yi4 hang2')
+    // The group sense is carried by longer words so the row default stays short.
+    expect(overlay.get('一行人')).toBe('yi4 xing2 ren2')
+    expect(overlay.get('一行三人')).toBe('yi4 xing2 san1 ren2')
 
     expect(tokenize('山雨落了下来')).toContain('落了')
     expect(tokenize('送上去')).toEqual(['送', '上去'])
     expect(tokenize('写下第一行字')).toEqual(['写', '下', '第一行', '字'])
     expect(tokenize('纸上的一行小字')).toEqual(['纸', '上', '的', '一行小字'])
-    expect(tokenize('一行三人')).toContain('一行')
+    expect(tokenize('一行三人')).toEqual(['一行三人'])
   })
 
   it('uses the audited readings for 应允/长约 and keeps 3+3 sandhi', () => {

@@ -10,12 +10,13 @@ export interface ApprovedOverridesData {
   rejectedWords: readonly string[]
 }
 
-/** 84 characters / 90 verified bases / 1 rejected words. */
+/** 94 characters / 100 verified bases / 1 rejected words. */
 export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   charBases: Object.freeze({
   '薄': ['bo'],
   '堡': ['bu'],
   '便': ['pian'],
+  '剥': ['bao'],
   '卜': ['bu'],
   '藏': ['zang'],
   '查': ['zha'],
@@ -24,10 +25,13 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '澄': ['deng'],
   '仇': ['qiu'],
   '臭': ['xiu'],
+  '啜': ['chuo'],
   '传': ['zhuan'],
+  '幢': ['zhuang'],
   '大': ['dai'],
   '单': ['chan', 'shan'],
   '弹': ['tan'],
+  '彈': ['tan'],
   '到': ['dao'],
   '得': ['de', 'dei'],
   '地': ['di'],
@@ -41,10 +45,12 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '镐': ['hao'],
   '给': ['ji'],
   '掴': ['guo'],
+  '匱': ['kui'],
   '还': ['huan'],
   '和': ['huo'],
   '回': ['hui'],
   '会': ['kuai'],
+  '藉': ['jie'],
   '几': ['ji'],
   '伽': ['jia'],
   '角': ['jue'],
@@ -66,6 +72,7 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '没': ['mo'],
   '模': ['mu'],
   '缪': ['miao'],
+  '乾': ['gan'],
   '区': ['ou'],
   '圈': ['juan'],
   '挲': ['suo'],
@@ -89,8 +96,11 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '已': ['yi'],
   '窨': ['yin'],
   '应': ['ying'],
+  '栅': ['shan'],
   '粘': ['nian'],
+  '辗': ['zhan'],
   '长': ['chang'],
+  '長': ['chang'],
   '爪': ['zhua'],
   '着': ['zhao', 'zhuo'],
   '峙': ['shi'],
@@ -102,4 +112,4 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
 })
 
 /** Fingerprint of the exact entries above; part of the per-book cache key. */
-export const APPROVED_OVERRIDES_HASH = '9591b8ec'
+export const APPROVED_OVERRIDES_HASH = 'd4e2457c'

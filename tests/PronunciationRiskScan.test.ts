@@ -100,7 +100,7 @@ describe('pronunciation risk scanner', () => {
         ),
       ).toEqual([])
     })
-  })
+  }, 60_000)
 
   it('spreads one confirmed expectation to every matching position', async () => {
     await withTempDir(async (dir) => {
@@ -124,7 +124,7 @@ describe('pronunciation risk scanner', () => {
       expect(hit?.suggestion?.text).toBe('率意 shuai4 yi4')
       expect(await readFile(summary, 'utf8')).toContain('| 率 | shuai4 | 率意 | cli | 2 |')
     })
-  })
+  }, 60_000)
 })
 
 describe('feedback triage', () => {

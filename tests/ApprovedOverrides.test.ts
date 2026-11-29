@@ -48,6 +48,8 @@ describe('构建期白名单常量', () => {
     expect(Object.keys(APPROVED_OVERRIDES.charBases).length).toBeGreaterThan(50)
     expect(APPROVED_OVERRIDES_HASH).toMatch(/^[0-9a-f]{8}$/)
     expect(APPROVED_OVERRIDES.rejectedWords).toContain('长期地')
+    expect(APPROVED_OVERRIDES.charBases.认 ?? []).not.toContain('wei')
+    expect(APPROVED_OVERRIDES.charBases.認 ?? []).not.toContain('wei')
   })
 
   it('每个登记音素都是合法 base（无调号、非静音边界）', () => {

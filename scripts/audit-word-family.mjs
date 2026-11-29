@@ -35,7 +35,9 @@ import {
 } from './lib/reading.mjs'
 import { phoneIndices } from './lib/fusionRisk.mjs'
 import { currentBoundary, sentenceCoverage } from './lib/omission.mjs'
+import { joinSeamlessPcmParts } from './lib/alignment.mjs'
 import { summarizeContributions } from './lib/acousticScoring.mjs'
+import { planTargetGroup, planTokenStream } from './lib/acousticCases.mjs'
 import { createMatchaSynth } from './lib/matchaSynth.mjs'
 import {
   WORD_FAMILY,
@@ -56,6 +58,7 @@ import {
   DIPAN_SENTENCE,
   WORD_BOUNDARY,
   UTTERANCE_RESET,
+  SEAMLESS_UTTERANCE_RESET,
   buildRuntimeLexicon,
   loadWordLists,
   prepareRuntimeText,
@@ -177,13 +180,44 @@ function joinParts(rendered, rate) {
   return joined
 }
 
-/** Render the text the app actually sends, including the U+2060 split. */
-function renderPrepared(synth, prepared) {
-  const parts = utteranceParts(prepared)
-  if (!parts) {
-    return synth.generateText(prepared.replaceAll(UTTERANCE_RESET, '')).samples
+function seamlessPcmPlan(group, assets) {
+  const parts = group.seamlessParts.map((text) => planTokenStream(text, assets))
+  const tokens = parts.flatMap((part) => part.tokens)
+  if (JSON.stringify(tokens) !== JSON.stringify(group.stream.tokens)) {
+    throw new Error(`无缝分段 token 与合并视图不一致：${group.text}`)
   }
-  return joinParts(parts.map((part) => synth.generateText(part).samples), synth.sampleRate)
+  const locations = new Map()
+  let offset = 0
+  parts.forEach((part, partIndex) => {
+    part.tokens.forEach((_, tokenIndex) => locations.set(offset + tokenIndex, { partIndex, tokenIndex }))
+    offset += part.tokens.length
+  })
+  return { parts, locations }
+}
+
+function measureSeamlessTarget(synth, plan, indices) {
+  const render = (removed = null) => joinSeamlessPcmParts(plan.parts.map((part, partIndex) =>
+    synth.generate(removed?.partIndex === partIndex
+      ? part.tokens.filter((_, tokenIndex) => tokenIndex !== removed.tokenIndex)
+      : part.tokens)))
+  const baseline = render()
+  const values = indices.map((index) => {
+    const location = plan.locations.get(index)
+    if (!location) throw new Error(`无缝目标 token ${index} 不在分段计划中`)
+    return Math.round((baseline.length - render(location).length) / synth.sampleRate * 1000)
+  })
+  return { ...summarizeContributions(values), method: 'worker-seamless-pcm' }
+}
+
+/** Render the text the app actually sends, including U+2060 and U+2061 splits. */
+function renderPrepared(synth, prepared) {
+  const groups = String(prepared).split(UTTERANCE_RESET).map((part) => part.trim()).filter(Boolean)
+  const rendered = groups.map((group) => {
+    const parts = group.split(SEAMLESS_UTTERANCE_RESET).map((part) => part.trim()).filter(Boolean)
+    if (parts.length <= 1) return synth.generateText(parts[0] ?? '').samples
+    return joinSeamlessPcmParts(parts.map((part) => synth.generateText(part)))
+  })
+  return joinParts(rendered, synth.sampleRate)
 }
 
 async function main() {
@@ -681,19 +715,26 @@ async function main() {
           continue
         }
         for (const segment of segments) {
-          const stream = streamForChar(segment.text, item.char, 1, runtime.runtimeMap)
+          const targetAssets = { ...assets, effective: runtime.runtimeMap }
+          const seamless = segment.seamlessParts
+            ? planTargetGroup(segment.text, item.word, targetAssets)
+            : null
+          const stream = seamless?.stream ?? streamForChar(segment.text, item.char, 1, runtime.runtimeMap)
           if (!stream) {
             check(checks, '第十轮声学', `${item.word} ${label} 真实 WASM 音节可听`, false, '无法构造 token 序列')
             continue
           }
           const indices = phoneIndices(stream.tokens, stream.range.start, stream.count)
-          const summary = summarizeContributions(synth.contributions(stream.tokens, indices))
+          const summary = seamless
+            ? measureSeamlessTarget(synth, seamlessPcmPlan(seamless, targetAssets), indices)
+            : summarizeContributions(synth.contributions(stream.tokens, indices))
           const name = `${item.word} ${label}`
-          acoustic.push({ word: item.word, span: stream.word, label: name, sentence: segment.text,
+          const spanWord = stream.word ?? stream.range?.word ?? item.word
+          acoustic.push({ word: item.word, span: spanWord, label: name, sentence: segment.text,
             phones: stream.phones, split: segment.split, ...summary })
           check(checks, '第十轮声学', `${name} 真实 WASM 每个音节可听（100–350ms）`,
             summary.states.every((state) => state === 'normal'),
-            `${stream.word} ${summary.values.join('/')}ms · ${summary.states.join('/')} · 评分 ${summary.score}`)
+            `${spanWord} ${summary.values.join('/')}ms · ${summary.states.join('/')} · 评分 ${summary.score}`)
         }
       }
       const HAIR_WASM = [

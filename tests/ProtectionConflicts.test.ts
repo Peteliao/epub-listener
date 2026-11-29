@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
+  SEAMLESS_UTTERANCE_RESET,
   UTTERANCE_RESET,
   WORD_BOUNDARY,
   overlayProtectedWords,
@@ -62,7 +63,7 @@ describe('2026-11-23 第十四轮：保护词重叠冲突矩阵', () => {
 
   it('立刻与明白各自完整，不清空句首保护', () => {
     const prepared = prepare('立刻就会明白')
-    expect(prepared.startsWith('立刻')).toBe(true)
+    expect(prepared).toContain(`立${SEAMLESS_UTTERANCE_RESET}刻`)
     expect(prepared).not.toContain(`立${WORD_BOUNDARY}刻`)
     expect(prepared).toContain(`${WORD_BOUNDARY}明白`)
   })

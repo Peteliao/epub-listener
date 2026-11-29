@@ -7,6 +7,7 @@ import {
   protectPronunciations,
   PROTECTED_WORDS,
   SEAMLESS_UTTERANCE_RESET,
+  SEAMLESS_UTTERANCE_RESET_RULES,
   UTTERANCE_RESET,
   UTTERANCE_RESET_WORDS,
   WORD_BOUNDARY,
@@ -84,7 +85,7 @@ describe('运行时文本镜像与真实 guard 逐字一致', () => {
     }
     expect(lists.protectedWords).toEqual([...PROTECTED_WORDS])
     expect(lists.resetWords).toEqual([...UTTERANCE_RESET_WORDS])
-    expect(lists.seamlessResets).toEqual([{ word: '谢天谢地', after: 2 }])
+    expect(lists.seamlessResets).toEqual(SEAMLESS_UTTERANCE_RESET_RULES)
   })
 
   it('3 字「X地盘」同时登记保护与重置，否则 U+2060 会被跳过', async () => {
@@ -109,6 +110,18 @@ describe('运行时文本镜像与真实 guard 逐字一致', () => {
     expect(prepared).toBe(`“谢天${SEAMLESS_UTTERANCE_RESET}谢地，得救了。”`)
     expect(wf.prepareRuntimeText(sentence, lists)).toBe(prepared)
     expect(wf.utteranceSegments(prepared).map((part: any) => part.joinBefore)).toEqual([null, 'seamless'])
+  })
+
+  it('跨无缝拼接的目标词保留为同一声学组', async () => {
+    const wf = await loadWordFamily()
+    const lists = wf.loadWordLists()
+    const segments = wf.appSegments('你立刻就会明白。', '立刻', lists)
+    expect(segments).toHaveLength(1)
+    expect(segments[0].text).toContain(`立${SEAMLESS_UTTERANCE_RESET}刻`)
+    expect(segments[0].seamlessParts).toHaveLength(2)
+    expect(segments[0].seamlessParts[0].endsWith('立')).toBe(true)
+    expect(segments[0].seamlessParts[1].startsWith('刻')).toBe(true)
+    expect(segments[0].seamlessParts.join('').replaceAll(WORD_BOUNDARY, '')).toContain('立刻')
   })
 
   it('便宜族不进重置词表，反馈原句只插 U+200B', async () => {

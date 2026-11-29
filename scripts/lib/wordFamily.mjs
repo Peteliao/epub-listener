@@ -315,6 +315,25 @@ export function utteranceSegments(text) {
   return segments.length > 1 ? segments : null
 }
 
+function appSegmentsFromPrepared(prepared, word) {
+  const groups = String(prepared).split(UTTERANCE_RESET).map((part) => part.trim()).filter(Boolean)
+  if (!groups.length) return []
+  return groups.map((text, index) => {
+    const seamlessParts = text.includes(SEAMLESS_UTTERANCE_RESET)
+      ? text.split(SEAMLESS_UTTERANCE_RESET).map((part) => part.trim()).filter(Boolean)
+      : null
+    const split = groups.length > 1 || Boolean(seamlessParts)
+    return {
+      label: split
+        ? `第 ${index + 1} 段（${seamlessParts ? '无缝拼接' : '语句重置'}）`
+        : '整句一次合成',
+      text,
+      split,
+      seamlessParts,
+    }
+  }).filter((part) => part.text.replaceAll(SEAMLESS_UTTERANCE_RESET, '').includes(word))
+}
+
 /**
  * The text the app actually hands the acoustic model. The worker splits at
  * U+2060 and synthesises each part independently, so measuring the WHOLE long
@@ -323,16 +342,7 @@ export function utteranceSegments(text) {
  * at >350ms at once). Return only the part containing the target word.
  */
 export function appSegments(sentence, word, lists = loadWordLists()) {
-  const prepared = prepareRuntimeText(sentence, lists)
-  const parts = utteranceSegments(prepared)
-  if (!parts) return [{ label: '整句一次合成', text: prepared, split: false }]
-  return parts
-    .map((part, index) => ({
-      label: `第 ${index + 1} 段（${part.joinBefore === 'seamless' ? '无缝拼接' : '语句重置'}）`,
-      text: part.text,
-      split: true,
-    }))
-    .filter((part) => part.text.includes(word))
+  return appSegmentsFromPrepared(prepareRuntimeText(sentence, lists), word)
 }
 
 /** Full token stream for a sentence under a given effective lexicon. */
@@ -789,14 +799,5 @@ export function prepareRuntimeTextWithOverlay(text, assets, lists = loadWordList
 
 /** appSegments() with the real overlay-derived protected-word list. */
 export function appSegmentsWithOverlay(sentence, word, assets, lists = loadWordLists()) {
-  const prepared = prepareRuntimeTextWithOverlay(sentence, assets, lists)
-  const parts = utteranceSegments(prepared)
-  if (!parts) return [{ label: '整句一次合成', text: prepared, split: false }]
-  return parts
-    .map((part, index) => ({
-      label: `第 ${index + 1} 段（${part.joinBefore === 'seamless' ? '无缝拼接' : '语句重置'}）`,
-      text: part.text,
-      split: true,
-    }))
-    .filter((part) => part.text.includes(word))
+  return appSegmentsFromPrepared(prepareRuntimeTextWithOverlay(sentence, assets, lists), word)
 }

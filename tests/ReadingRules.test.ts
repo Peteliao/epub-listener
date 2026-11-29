@@ -35,15 +35,15 @@ function rule(overrides: Record<string, unknown> = {}) {
     id: 'demo-1',
     status: 'approved',
     class: 'phone',
-    word: '在行',
-    char: '行',
+    word: '喜好',
+    char: '好',
     offset: 1,
-    phone: 'hang2',
+    phone: 'hao3',
     boundary: 'keep',
     scope: 'word',
     source: 'manual',
     confidence: 'confirmed',
-    evidence: ['他很在行，一下就修好了。'],
+    evidence: ['他喜好音乐。'],
     ...overrides,
   })
 }
@@ -106,7 +106,7 @@ describe('reading rules compiler', () => {
         ].join('\n') + '\n',
         'utf8',
       )
-      await writeFile(corpus, '元大都是一座城，大都的城墙很高。\n', 'utf8')
+      await writeFile(corpus, '元大都是一座城，大都的城墙很高。他喜好音乐。\n', 'utf8')
 
       const stdout = ok(COMPILER, [
         `--rules=${rules}`,
@@ -115,7 +115,7 @@ describe('reading rules compiler', () => {
         `--report=${report}`,
         `--golden=${golden}`,
       ])
-      expect(stdout).toContain('目标变化 2 处 / 意外变化 0 处')
+      expect(stdout).toContain('目标变化 3 处 / 意外变化 0 处')
       expect(await readFile(candidates, 'utf8')).toContain('大都 da4 dou1')
 
       const parsed = JSON.parse(await readFile(report, 'utf8')) as {

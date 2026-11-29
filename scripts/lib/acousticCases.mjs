@@ -42,7 +42,7 @@ export function planTokenStream(text, assets, word = '') {
   return { ...stream, coverage, range, phones, count: phones.length, nativeManaged }
 }
 
-function planTargetGroup(text, word, assets) {
+export function planTargetGroup(text, word, assets) {
   const parts = String(text).split(SEAMLESS_UTTERANCE_RESET).map((part) => part.trim()).filter(Boolean)
   if (parts.length <= 1) {
     return {
