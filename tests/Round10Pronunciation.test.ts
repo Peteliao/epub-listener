@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   PROTECTED_WORDS,
+  SEAMLESS_UTTERANCE_RESET,
   WORD_BOUNDARY,
   overlayProtectedWords,
   preparePronunciationText,
@@ -44,7 +45,7 @@ describe('2026-11-23 第十轮：四条反馈的最终词典', () => {
       expect(phones[item.offset], item.word).toBe(item.phone)
       expect(currentBoundary(reading).kind, item.word).toBe(item.boundary)
     }
-    expect(assets.overlay.entries.get('立刻')).toBe('" li4 ke4 "')
+    expect(assets.overlay.entries.get('立刻')).toBe('li4 ke4')
     expect(assets.overlay.entries.get('长期')).toBe('chang2 qi1')
     expect(assets.overlay.entries.get('陪酒那行')).toBe('pei2 jiu3 na4 hang2 "')
   })
@@ -127,7 +128,11 @@ describe('2026-11-23 第十轮：运行时保护与审计镜像一致', () => {
       ['他立刻站了起来。', '立刻'],
       ['她说陪酒那行太辛苦。', '陪酒那行'],
     ] as const) {
-      expect(preparePronunciationText(sentence, dynamic)).toContain(`${WORD_BOUNDARY}${word}`)
+      expect(preparePronunciationText(sentence, dynamic)).toContain(
+        word === '立刻'
+          ? `${WORD_BOUNDARY}立${SEAMLESS_UTTERANCE_RESET}刻`
+          : `${WORD_BOUNDARY}${word}`,
+      )
       expect(wf.prepareRuntimeTextWithOverlay(sentence, assets, lists))
         .toBe(preparePronunciationText(sentence, dynamic))
     }

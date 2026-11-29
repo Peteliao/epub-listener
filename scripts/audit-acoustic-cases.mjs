@@ -8,7 +8,7 @@ import { loadFrontendSpeech, prepareFrontendSpeechText } from './lib/frontendSpe
 import { parseOmissionCases } from './lib/omission.mjs'
 import { summarizeContributions } from './lib/acousticScoring.mjs'
 import { analyzeEnvelope, evaluateTarget, voicedBounds } from './lib/envelope.mjs'
-import { alignPrefix, joinPcmParts, partStartsMs } from './lib/alignment.mjs'
+import { alignPrefix, joinPcmParts, joinSeamlessPcmParts, partStartsMs } from './lib/alignment.mjs'
 import { auditIFinalSyllables } from './lib/vowelReduction.mjs'
 import {
   buildRuntimeLexicon, readAsset, SEAMLESS_UTTERANCE_RESET, UTTERANCE_RESET, WORD_BOUNDARY,
@@ -95,6 +95,42 @@ function resetTarget(context, variant) {
   return planUtteranceReset(variant.resetText, context.target.word, context.assets)
 }
 
+function seamlessTargetPlan(context) {
+  if (!context.actualGroup?.targetSpansSeam) return null
+  const parts = context.actualGroup.seamlessParts.map((text) => planTokenStream(text, context.assets))
+  const tokens = parts.flatMap((part) => part.tokens)
+  if (JSON.stringify(tokens) !== JSON.stringify(context.tokenStream.tokens)) {
+    throw new Error(`${context.sentence}：无缝分段 token 与合并视图不一致`)
+  }
+  const locations = new Map()
+  let offset = 0
+  parts.forEach((part, partIndex) => {
+    part.tokens.forEach((_, tokenIndex) => locations.set(offset + tokenIndex, { partIndex, tokenIndex }))
+    offset += part.tokens.length
+  })
+  return { parts, locations }
+}
+
+function renderSeamlessTarget(synth, plan, removed = null) {
+  const rendered = plan.parts.map((part, partIndex) => synth.generate(
+    removed?.partIndex === partIndex
+      ? part.tokens.filter((_, tokenIndex) => tokenIndex !== removed.tokenIndex)
+      : part.tokens,
+  ))
+  return { samples: joinSeamlessPcmParts(rendered), sampleRate: synth.sampleRate }
+}
+
+function measureSeamlessTarget(synth, plan, indices) {
+  const baseline = renderSeamlessTarget(synth, plan)
+  const values = indices.map((index) => {
+    const location = plan.locations.get(index)
+    if (!location) throw new Error(`无缝目标 token ${index} 不在分段计划中`)
+    const ablated = renderSeamlessTarget(synth, plan, location)
+    return Math.round((baseline.samples.length - ablated.samples.length) / synth.sampleRate * 1000)
+  })
+  return { ...summarizeContributions(values), method: 'worker-seamless-pcm' }
+}
+
 function concatenate(results, sampleRate, pauses = []) {
   const gap = pauses.map((ms) => Math.round(sampleRate * ms / 1000))
   const length = results.reduce((sum, result) => sum + result.samples.length, 0)
@@ -148,10 +184,15 @@ async function measureVariant(synth, context, variant, cache) {
     start = segment.range.start
     count = segment.count
   }
-  const key = JSON.stringify([tokens, start, count])
+  const seamless = variant.id === 'current' ? seamlessTargetPlan(context) : null
+  const key = JSON.stringify(seamless
+    ? ['worker-seamless-pcm', seamless.parts.map((part) => part.tokens), start, count]
+    : [tokens, start, count])
   if (!cache.has(key)) {
-    const values = synth.contributions(tokens, targetIndices(tokens, start, count))
-    cache.set(key, summarizeContributions(values))
+    const measurement = seamless
+      ? measureSeamlessTarget(synth, seamless, targetIndices(tokens, start, count))
+      : summarizeContributions(synth.contributions(tokens, targetIndices(tokens, start, count)))
+    cache.set(key, measurement)
   }
   return {
     ...variant,
@@ -165,7 +206,9 @@ async function measureVariant(synth, context, variant, cache) {
 
 async function renderVariant(synth, context, variant, nativeAudio, file) {
   let audio = nativeAudio
-  if (variant.id === 'utterance-reset') {
+  if (variant.id === 'current' && context.actualGroup?.targetSpansSeam) {
+    audio = renderSeamlessTarget(synth, seamlessTargetPlan(context))
+  } else if (variant.id === 'utterance-reset') {
     const reset = resetTarget(context, variant)
     if (!reset.target) {
       variant.audio = null
@@ -227,7 +270,7 @@ export async function measureContext(synth, item, context, contextIndex, options
     throw new Error(`${item.id} ${context.sentence}：${context.nativeComparison.reason}`)
   }
   const current = context.variants.find((variant) => variant.id === 'current')
-  const nativeAudio = synth.generate(current.tokens)
+  const nativeAudio = context.actualGroup?.targetSpansSeam ? null : synth.generate(current.tokens)
   const cache = new Map()
   for (const variant of context.variants) {
     Object.assign(variant, await measureVariant(synth, context, variant, cache))

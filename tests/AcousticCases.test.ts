@@ -284,6 +284,37 @@ describe('P2 acoustic case planning', () => {
     expect(helpers.validateAcousticCaseManifest(forgedReset).join(' ')).toContain('utterance-reset 可比较状态与计划不一致')
   }, 20_000)
 
+  it('measures a current target across U+2061 with the worker seamless PCM path', async () => {
+    const { assets, frontend, overlayText, records, helpers } = await setup()
+    const { measureContext } = await import('../scripts/audit-acoustic-cases.mjs') as any
+    const item = records.find((entry: any) => entry.id === 'om-0012')
+    const plan = await helpers.planAcousticCase(item, { assets, frontend, overlayText })
+    item.assets = assets
+    item.diagnostics = plan.diagnostics
+    const context = plan.contexts[0]
+    const synth = {
+      sampleRate: 1000,
+      generate: vi.fn((tokens: string[]) => ({
+        samples: new Float32Array(tokens.length * 100).fill(0.1), sampleRate: 1000,
+      })),
+      contributions: vi.fn(() => [999, 999]),
+      save: vi.fn(),
+    }
+    const result = await measureContext(synth, item, context, 0, { noAudio: true, lexiconPath: 'unused' }, () => ({
+      captured: true,
+      tokens: [...context.tokenStream.tokens],
+      sentences: [[...context.tokenStream.tokens]],
+      durationMs: context.tokenStream.tokens.length * 100,
+    }))
+    const current = result.variants.find((variant: any) => variant.id === 'current')
+    expect(current.measurement).toMatchObject({
+      method: 'worker-seamless-pcm', values: [100, 100], states: ['normal', 'normal'],
+    })
+    for (const text of context.actualGroup.seamlessParts) {
+      expect(synth.generate).toHaveBeenCalledWith(helpers.planTokenStream(text, assets).tokens)
+    }
+  }, 20_000)
+
   it('stops before synthesis when native token capture fails', async () => {
     const { assets, frontend, overlayText, records, helpers } = await setup()
     const { measureContext } = await import('../scripts/audit-acoustic-cases.mjs') as any
@@ -344,9 +375,11 @@ describe('P2 acoustic case CLI', () => {
         `--summary=${join(dir, 'summary.md')}`,
       ], { cwd: root, encoding: 'utf8', timeout: 120_000 })
       expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0)
-      expect(result.stdout).toContain('11 条案例 · 0 个错误')
+      const caseCount = readFileSync(join(root, 'src/core/tts/omissionCases.v1.jsonl'), 'utf8')
+        .split(/\r?\n/).filter((line) => line.trim().startsWith('{')).length
+      expect(result.stdout).toContain(`${caseCount} 条案例 · 0 个错误`)
       const report = JSON.parse(await readFile(out, 'utf8'))
-      expect(report.cases).toHaveLength(11)
+      expect(report.cases).toHaveLength(caseCount)
       expect(report.listeningAccuracy).toBeNull()
     } finally {
       await rm(dir, { recursive: true, force: true })

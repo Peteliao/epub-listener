@@ -678,7 +678,7 @@ export function renderAcousticCaseSummary(manifest) {
     `- 协议：${manifest.protocol}`,
     `- 案例 ${manifest.cases.length} · 上下文 ${manifest.cases.reduce((sum, item) => sum + item.contexts.length, 0)}`,
     '- 顺序：完整原句 → 生产文本链与实际 U+2060/U+2061 组块 → token 完整性 → 原生 token 一致性 → 六方案测量 → 字族/整书回归。',
-    '- 贡献 <100ms 记为吞音，>350ms 记为合并；F2、包络和轻声只用于排序。所有候选仍须用户亲耳试听。',
+    '- 贡献 <100ms 记为吞音，>350ms 记为合并；跨 U+2061 的当前方案按 Worker 裁静音 + 20ms 等功率交叉淡化实测。F2、包络和轻声只用于排序。所有候选仍须用户亲耳试听。',
     '', '| 案例 | 语境 | 原生 token | 当前贡献 ms | 声学排序（非听感结论） | 待复听 |',
     '| --- | --- | --- | --- | --- | --- |',
   ]
