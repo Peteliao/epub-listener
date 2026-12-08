@@ -748,9 +748,9 @@ async function removeAiModel(packId: string): Promise<void> {
   }
 }
 
-function resetSettings(): void {
-  settingsStore.reset()
-  showToast('已恢复默认设置。')
+function resetSpeechSettings(): void {
+  settingsStore.resetSpeech()
+  showToast('已恢复朗读默认设置。')
 }
 
 function enterPocket(): void {
@@ -1030,7 +1030,7 @@ onBeforeUnmount(() => {
       :report-count="reportCount"
       @close="closeSettings"
       @patch="patchSettings"
-      @reset="resetSettings"
+      @reset-speech="resetSpeechSettings"
       @notice="showToast"
       @preview-voice="previewSystemVoice"
       @preview-english-voice="previewEnglishVoice"

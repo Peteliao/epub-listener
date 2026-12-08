@@ -64,6 +64,9 @@ onBeforeUnmount(() => {
               <AppIcon name="close" :size="18" />
             </button>
           </header>
+          <div v-if="$slots.nav" class="sheet__nav">
+            <slot name="nav" />
+          </div>
           <div class="sheet__body">
             <slot />
           </div>
@@ -153,6 +156,11 @@ onBeforeUnmount(() => {
 
 .sheet__close:active {
   background: color-mix(in srgb, var(--app-fg) 8%, transparent);
+}
+
+.sheet__nav {
+  flex: none;
+  padding: 0 22px 10px;
 }
 
 .sheet__body {

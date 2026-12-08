@@ -246,6 +246,16 @@ export const useSettingsStore = defineStore('settings', () => {
     settings.value = { ...DEFAULT_SETTINGS }
   }
 
+  /** Reading appearance lives in the tune sheets; keep it out of speech resets. */
+  function resetSpeech(): void {
+    settings.value = sanitize({
+      ...DEFAULT_SETTINGS,
+      theme: settings.value.theme,
+      fontSize: settings.value.fontSize,
+      rate: settings.value.rate,
+    })
+  }
+
   watch(settings, persistStoredSettings, { deep: true })
 
   return {
@@ -256,5 +266,6 @@ export const useSettingsStore = defineStore('settings', () => {
     setPocketThemeActive,
     patch,
     reset,
+    resetSpeech,
   }
 })
