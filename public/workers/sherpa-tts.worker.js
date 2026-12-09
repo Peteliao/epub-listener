@@ -745,9 +745,61 @@ function createMatchaFrontend(lexiconText, tokensText) {
 }
 
 /**
+ * Last-resort reading for a Han character the runtime lexicon does not cover.
+ * pinyin-pro resolves the character from its context, but only readings that
+ * exist as model tokens are accepted; anything else stays uncovered so the
+ * caller can still fall back to the system voice.
+ */
+const PINYIN_PRO_URL = '../vendor/pinyin-pro.js'
+const FALLBACK_CONTEXT_CHARS = 4
+let pinyinToolkitLoaded = false
+
+function pinyinToolkit() {
+  if (self.pinyinPro && typeof self.pinyinPro.pinyin === 'function') return self.pinyinPro
+  if (typeof importScripts !== 'function' || pinyinToolkitLoaded) return null
+  pinyinToolkitLoaded = true
+  try {
+    const base = self.location && self.location.href
+      ? new URL(PINYIN_PRO_URL, self.location.href).href
+      : PINYIN_PRO_URL
+    importScripts(base)
+  } catch {
+    return null
+  }
+  return self.pinyinPro && typeof self.pinyinPro.pinyin === 'function' ? self.pinyinPro : null
+}
+
+function fallbackHanTokens(chars, index, frontend) {
+  if (!HAN_CHAR.test(chars[index])) return null
+  const toolkit = pinyinToolkit()
+  if (!toolkit) return null
+  const from = Math.max(0, index - FALLBACK_CONTEXT_CHARS)
+  const to = Math.min(chars.length, index + FALLBACK_CONTEXT_CHARS + 1)
+  let readings
+  try {
+    readings = toolkit.pinyin(chars.slice(from, to).join(''), {
+      type: 'array',
+      toneType: 'num',
+      v: true,
+    })
+  } catch {
+    return null
+  }
+  const reading = readings && readings[index - from]
+  if (!reading || reading === chars[index]) return null
+  // Neutral tones come back as base+0, while the model's token table stores
+  // them without the number.
+  for (const candidate of [reading, reading.replace(/0$/, '')]) {
+    if (frontend.tokens.has(candidate)) return [candidate]
+  }
+  return null
+}
+
+/**
  * Longest-match only. U+200B/U+2060 force a fresh lookup; punctuation is mapped
  * or dropped. Any uncovered Han, letter, number or mark makes the whole result
- * unsupported so synthesize() can retry the complete request as native text.
+ * unsupported so synthesize() can retry the complete request as native text,
+ * unless a Han character gets a whitelisted pinyin-pro reading.
  * Coverage-only scans ignore native-managed non-Han text and punctuation.
  */
 function matchaTextToTokens(text, frontend, options = {}) {
@@ -807,9 +859,14 @@ function matchaTextToTokens(text, frontend, options = {}) {
           index += 1
           continue
         }
-        return UNSUPPORTED_TEXT.test(char)
-          ? unsupported('uncovered-text', index)
-          : unsupported('unsupported-character', index)
+        const fallback = fallbackHanTokens(chars, index, frontend)
+        if (!fallback) {
+          return UNSUPPORTED_TEXT.test(char)
+            ? unsupported('uncovered-text', index)
+            : unsupported('unsupported-character', index)
+        }
+        matchedLength = 1
+        phones = fallback
       }
       if (!coverageOnly) {
         for (const phone of phones) {

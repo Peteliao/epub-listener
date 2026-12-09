@@ -518,8 +518,11 @@ function normalizeNumbers(input: string): string {
 
 export function normalizeSpeechText(input: string): string {
   const cleaned = normalizeNumeralChars(input)
+    .replace(/[\uff21-\uff3a\uff41-\uff5a]/g, (char) =>
+      String.fromCharCode(char.charCodeAt(0) - 0xfee0),
+    )
     .replace(/[\u00a0\u2007\u202f\u3000]/g, ' ')
-    .replace(/[\u200b-\u200f\u202a-\u202e\u2060\ufeff]/g, '')
+    .replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]/g, '')
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
     .replace(/\r\n?/g, '\n')
     .replace(/\n+/g, '\n')
@@ -536,5 +539,8 @@ export function normalizeSpeechText(input: string): string {
   if (cjk || !LATIN.test(cleaned)) {
     text = normalizeNumbers(normalizeDates(text))
   }
+  // The Chinese voice only knows ，。！？…, so a dash would be dropped without a
+  // trace. It marks a pause in Chinese prose, so it becomes a comma.
+  if (cjk) text = text.replace(/[—–―‒]+/g, '，')
   return text.replace(HAN_GAP, '$1').replace(PUNCT_GAP, '').trim()
 }

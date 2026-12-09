@@ -32,7 +32,7 @@ const OVERLAY = '重庆 chong2 qing4\n会计 kuai4 ji4\n'
 const PATCHED_LEXICON = `${BASE_LEXICON}${OVERLAY}`
 const TOKEN_SYMBOLS = [
   'ni3', 'hao3', 'xue2', 'hui4', 'ji4', 'kuai4', 'zhong4', 'chong2', 'qing4',
-  'yin2', 'xing2', 'hang2', 'shi4', 'jie4', 'xie4', 'tian1', 'di4',
+  'yin2', 'xing2', 'hang2', 'shi4', 'jie4', 'xie4', 'tian1', 'di4', 'da2', 'le',
   ',', '.', '!', '?', '"',
 ]
 const TOKENS_TEXT = TOKEN_SYMBOLS.map((symbol, id) => `${symbol} ${id}`).join('\n')
@@ -205,6 +205,7 @@ function runtime(options: {
     files,
     fs,
     instance,
+    self,
     createOfflineTts: self.createOfflineTts,
     generate,
     generateWithConfig,
@@ -483,6 +484,47 @@ describe('Sherpa worker Matcha frontend', () => {
       })
     },
   )
+
+  it('synthesizes an uncovered Han character from a whitelisted pinyin-pro reading', async () => {
+    const worker = runtime()
+    await ready(worker)
+    worker.self.pinyinPro = {
+      pinyin: (text: string) =>
+        Array.from(text, (char) => (char === '龘' ? 'da2' : 'x')),
+    }
+    worker.send(synth('pinyin-fallback', '你好⁠龘', { frontendVersion: 'matcha-g2p-v1' }))
+    await worker.drain()
+
+    expect(worker.generateWithConfig.mock.calls.map(([input, config]) => [input, config.tokens])).toEqual([
+      ['', [['ni3', 'hao3']]],
+      ['', [['da2']]],
+    ])
+    expect(result(worker, 'pinyin-fallback')).toMatchObject({
+      frontend: 'matcha-g2p-v1',
+      tokenCount: 3,
+    })
+  })
+
+  it('maps a neutral-tone fallback reading onto the base token', () => {
+    const context = pureContext as { self: Record<string, unknown> }
+    context.self.pinyinPro = { pinyin: () => ['le0'] }
+    try {
+      expect(frontend('了')).toMatchObject({ supported: true, tokens: ['le'] })
+    } finally {
+      delete context.self.pinyinPro
+    }
+  })
+
+  it('keeps the request uncovered when pinyin-pro returns no model token', async () => {
+    const worker = runtime()
+    await ready(worker)
+    worker.self.pinyinPro = { pinyin: () => ['bogus9'] }
+    worker.send(synth('pinyin-uncovered', '你好⁠龘', { frontendVersion: 'matcha-g2p-v1' }))
+    await worker.drain()
+
+    expect(worker.generateWithConfig).not.toHaveBeenCalled()
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'error', code: 'uncovered-text' })
+  })
 
   it('falls back the whole request to native number handling', async () => {
     const worker = runtime()
