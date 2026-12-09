@@ -3,6 +3,16 @@ import { MediaAudioSink } from '../src/core/tts/MediaAudioSink'
 
 let urlSeq = 0
 
+interface FakeMedia {
+  ended: boolean
+  currentTime: number
+  duration: number
+  paused: boolean
+  error: MediaError | null
+}
+
+const states = new WeakMap<HTMLAudioElement, FakeMedia>()
+
 function fakeBuffer(): AudioBuffer {
   const sampleRate = 8000
   const samples = new Float32Array(sampleRate / 2)
@@ -20,6 +30,60 @@ function element(): HTMLAudioElement {
   return found
 }
 
+/** Drives the element state the sink reads; jsdom keeps these at defaults. */
+function media(audio: HTMLAudioElement): FakeMedia {
+  let state = states.get(audio)
+  if (state) return state
+  state = {
+    ended: false,
+    currentTime: 0,
+    duration: 0.5,
+    paused: true,
+    error: null,
+  }
+  states.set(audio, state)
+  Object.defineProperty(audio, 'ended', {
+    configurable: true,
+    get: () => state!.ended,
+  })
+  Object.defineProperty(audio, 'currentTime', {
+    configurable: true,
+    get: () => state!.currentTime,
+    set: (value: number) => {
+      state!.currentTime = value
+    },
+  })
+  Object.defineProperty(audio, 'duration', {
+    configurable: true,
+    get: () => state!.duration,
+  })
+  Object.defineProperty(audio, 'paused', {
+    configurable: true,
+    get: () => state!.paused,
+  })
+  Object.defineProperty(audio, 'error', {
+    configurable: true,
+    get: () => state!.error,
+  })
+  return state
+}
+
+/** Starts the clip that is loaded right now. */
+function startClip(audio: HTMLAudioElement, seconds = 0.2): void {
+  const state = media(audio)
+  state.paused = false
+  state.currentTime = seconds
+  audio.dispatchEvent(new Event('timeupdate'))
+}
+
+/** What a browser does when the loaded resource plays to its end. */
+function finishClip(audio: HTMLAudioElement): void {
+  const state = media(audio)
+  state.currentTime = state.duration
+  state.ended = true
+  audio.dispatchEvent(new Event('ended'))
+}
+
 describe('MediaAudioSink', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
@@ -30,8 +94,18 @@ describe('MediaAudioSink', () => {
     ;(
       URL as unknown as { revokeObjectURL: (url: string) => void }
     ).revokeObjectURL = vi.fn()
-    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
-    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(function (
+      this: HTMLAudioElement,
+    ) {
+      media(this).paused = false
+      return Promise.resolve()
+    })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(function (
+      this: HTMLAudioElement,
+    ) {
+      media(this).paused = true
+      this.dispatchEvent(new Event('pause'))
+    })
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
   })
 
@@ -111,7 +185,7 @@ describe('MediaAudioSink', () => {
     expect(element().loop).toBe(false)
     expect(sink.diagnostics.state).toBe('playing')
 
-    element().dispatchEvent(new Event('ended'))
+    finishClip(element())
     expect(onEnd).toHaveBeenCalledTimes(1)
     expect(sink.diagnostics.state).toBe('idle')
   })
@@ -138,7 +212,7 @@ describe('MediaAudioSink', () => {
     expect(sink.playGap(120, onEnd)).toBe(true)
     expect(sink.diagnostics.state).toBe('gap')
 
-    element().dispatchEvent(new Event('ended'))
+    finishClip(element())
     expect(onEnd).toHaveBeenCalledTimes(1)
   })
 
@@ -197,6 +271,230 @@ describe('MediaAudioSink', () => {
     })
   })
 
+  it('ignores a play() aborted by the next clip', async () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    let rejectFirst: ((error: unknown) => void) | undefined
+    vi.mocked(HTMLMediaElement.prototype.play).mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject
+        }),
+    )
+
+    const onError = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onError })
+    sink.playBuffer(fakeBuffer(), { onError })
+    ;(rejectFirst as ((error: unknown) => void) | undefined)?.(
+      Object.assign(new Error('aborted'), { name: 'AbortError' }),
+    )
+    await Promise.resolve()
+
+    expect(onError).not.toHaveBeenCalled()
+    expect(sink.diagnostics.mode).toBe('media')
+  })
+
+  it('ignores an ended event left over from the previous clip', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const firstEnd = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onEnd: firstEnd })
+    const secondEnd = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onEnd: secondEnd })
+
+    const audio = element()
+    startClip(audio, 0.2)
+    // The previous clip's ended was already queued when the src was swapped.
+    audio.dispatchEvent(new Event('ended'))
+
+    expect(firstEnd).not.toHaveBeenCalled()
+    expect(secondEnd).not.toHaveBeenCalled()
+    expect(sink.diagnostics.staleEvents).toBe(1)
+    expect(sink.diagnostics.state).toBe('playing')
+
+    finishClip(audio)
+    expect(secondEnd).toHaveBeenCalledTimes(1)
+    expect(sink.diagnostics.staleEvents).toBe(1)
+  })
+
+  it('ignores an error event left over from the previous clip', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const firstError = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onError: firstError })
+    const onError = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onError })
+
+    const audio = element()
+    startClip(audio, 0.2)
+    audio.dispatchEvent(new Event('error'))
+
+    expect(firstError).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(sink.diagnostics.staleEvents).toBe(1)
+    expect(sink.diagnostics.mode).toBe('media')
+
+    media(audio).error = { code: 3 } as MediaError
+    audio.dispatchEvent(new Event('error'))
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(sink.diagnostics.mode).toBe('webaudio')
+  })
+
+  it('ignores a second ended event for the same clip', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const onEnd = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onEnd })
+
+    const audio = element()
+    finishClip(audio)
+    finishClip(audio)
+
+    expect(onEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports an interruption when the system pauses the element', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const onInterrupt = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onInterrupt })
+
+    const audio = element()
+    startClip(audio, 0.2)
+    media(audio).paused = true
+    audio.dispatchEvent(new Event('pause'))
+
+    expect(onInterrupt).toHaveBeenCalledTimes(1)
+    expect(sink.diagnostics).toMatchObject({ stalls: 1, interrupted: true })
+    expect(sink.diagnostics.mode).toBe('media')
+  })
+
+  it('resumes a paused clip from where it stopped', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const onInterrupt = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onInterrupt })
+
+    const audio = element()
+    startClip(audio, 0.2)
+    media(audio).paused = true
+    audio.dispatchEvent(new Event('pause'))
+    const plays = vi.mocked(HTMLMediaElement.prototype.play).mock.calls.length
+
+    expect(sink.resume()).toBe(true)
+    expect(vi.mocked(HTMLMediaElement.prototype.play).mock.calls.length).toBe(
+      plays + 1,
+    )
+    expect(HTMLMediaElement.prototype.load).not.toHaveBeenCalled()
+    expect(media(audio).currentTime).toBe(0.2)
+    expect(sink.diagnostics.interrupted).toBe(false)
+  })
+
+  it('reports a clip that stops advancing while it is still playing', () => {
+    vi.useFakeTimers()
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const onInterrupt = vi.fn()
+    const onEnd = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onInterrupt, onEnd })
+
+    const audio = element()
+    startClip(audio, 0.2)
+    vi.advanceTimersByTime(8000)
+
+    expect(onEnd).not.toHaveBeenCalled()
+    expect(onInterrupt).toHaveBeenCalledTimes(1)
+    expect(sink.diagnostics).toMatchObject({ stalls: 1, recoveries: 1 })
+    expect(sink.diagnostics.mode).toBe('media')
+  })
+
+  it('continues the chain when the system pauses a gap', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const onEnd = vi.fn()
+    sink.playGap(200, onEnd)
+
+    const audio = element()
+    startClip(audio, 0.1)
+    media(audio).paused = true
+    audio.dispatchEvent(new Event('pause'))
+
+    expect(onEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops offering a resume that keeps failing', async () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const onInterrupt = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onInterrupt })
+
+    const audio = element()
+    startClip(audio, 0.2)
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValue(
+      new Error('blocked'),
+    )
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      media(audio).paused = true
+      audio.dispatchEvent(new Event('pause'))
+      await Promise.resolve()
+      if (!sink.resume()) break
+      await Promise.resolve()
+    }
+
+    expect(onInterrupt.mock.calls.length).toBeLessThanOrEqual(3)
+    expect(sink.resume()).toBe(false)
+  })
+
+  it('finishes a clip whose ended event never reached JavaScript', () => {
+    vi.useFakeTimers()
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const onEnd = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onEnd })
+
+    const audio = element()
+    startClip(audio, 0.2)
+    media(audio).currentTime = media(audio).duration
+    media(audio).ended = true
+    vi.advanceTimersByTime(600)
+
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(sink.diagnostics.state).toBe('idle')
+  })
+
+  it('tracks the position of the active clip', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const onProgress = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onProgress })
+
+    const audio = element()
+    startClip(audio, 0.2)
+    expect(onProgress).toHaveBeenLastCalledWith(0.2)
+    expect(sink.position).toMatchObject({
+      state: 'playing',
+      paused: false,
+      currentTime: 0.2,
+      duration: 0.5,
+    })
+
+    expect(sink.seek(0.35)).toBe(true)
+    expect(media(audio).currentTime).toBe(0.35)
+    expect(onProgress).toHaveBeenLastCalledWith(0.35)
+  })
+
   it('pre-encodes a clip once and reuses its blob url', () => {
     const sink = new MediaAudioSink()
     const buffer = fakeBuffer()
@@ -208,34 +506,43 @@ describe('MediaAudioSink', () => {
     sink.stop()
   })
 
+  it('keeps the urls of recently played clips alive', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    for (let i = 0; i < 10; i += 1) sink.playBuffer(fakeBuffer(), {})
+    const revoked = (
+      URL.revokeObjectURL as ReturnType<typeof vi.fn>
+    ).mock.calls.map((call) => call[0] as string)
+    const played = Array.from({ length: 10 }, (_, index) => `blob:test-${index + 2}`)
+
+    expect(revoked.length).toBeGreaterThan(0)
+    for (const url of played.slice(-3)) expect(revoked).not.toContain(url)
+    sink.stop()
+  })
+
   it('revives a clip that iOS never actually started', () => {
     vi.useFakeTimers()
     const sink = new MediaAudioSink()
     sink.unlock()
 
     const audio = element()
-    let playing = false
-    Object.defineProperty(audio, 'paused', {
-      configurable: true,
-      get: () => !playing,
-    })
-    Object.defineProperty(audio, 'currentTime', {
-      configurable: true,
-      get: () => (playing ? 0.3 : 0),
-    })
-
     sink.playBuffer(fakeBuffer(), {})
+    media(audio).paused = true
+    media(audio).currentTime = 0
+
     vi.advanceTimersByTime(500)
     expect(sink.diagnostics.recoveries).toBe(1)
     expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(1)
     expect(HTMLMediaElement.prototype.load).toHaveBeenCalledTimes(1)
 
-    playing = true
+    startClip(audio, 0.3)
     vi.advanceTimersByTime(500)
     expect(sink.diagnostics).toMatchObject({
       mode: 'media',
       state: 'playing',
       recoveries: 1,
+      interrupted: false,
     })
   })
 
@@ -244,17 +551,8 @@ describe('MediaAudioSink', () => {
     const sink = new MediaAudioSink()
     sink.unlock()
 
-    const audio = element()
-    Object.defineProperty(audio, 'paused', {
-      configurable: true,
-      get: () => false,
-    })
-    Object.defineProperty(audio, 'currentTime', {
-      configurable: true,
-      get: () => 0.3,
-    })
-
     sink.playBuffer(fakeBuffer(), {})
+    startClip(element(), 0.3)
     vi.advanceTimersByTime(1000)
 
     expect(sink.diagnostics.recoveries).toBe(0)
@@ -268,6 +566,7 @@ describe('MediaAudioSink', () => {
 
     const onError = vi.fn()
     sink.playBuffer(fakeBuffer(), { onError })
+    media(element()).paused = true
     vi.advanceTimersByTime(1000)
 
     expect(sink.diagnostics.recoveries).toBe(1)

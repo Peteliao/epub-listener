@@ -58,6 +58,86 @@ function unit(start: number, text: string) {
   return { start, end: start, text, speechText: text }
 }
 
+function batchFixture() {
+  const reader = Object.assign(Object.create(ReaderController.prototype), {
+    settings: {
+      ...DEFAULT_SETTINGS, engine: 'sherpa', aiVoiceId: 'zh-01', englishAi: false,
+    },
+    options: { onToast: vi.fn() },
+    destroyed: false,
+    initialized: true,
+    isPlaying: true,
+    isLoading: false,
+    playbackGeneration: 0,
+    aiFallback: false,
+    englishAiFallback: false,
+    iosDevice: false,
+    pocketActive: false,
+    units: [] as ReturnType<typeof unit>[],
+    sentenceIndex: 0,
+    sentenceEndIndex: 0,
+    batch: null,
+    interruptRestarts: 0,
+    healthTimer: null,
+    speech: { supported: true, cancelActive: vi.fn(), cancel: vi.fn() },
+    ai: {
+      getVoice: vi.fn(() => ({ id: 'zh-01', engine: 'sherpa', modelType: 'matcha', packId: 'zh' })),
+      getEnglishVoice: vi.fn(() => null),
+    },
+    aiStatus: {
+      supported: true, phase: 'ready',
+      packs: [{ id: 'zh', phase: 'ready', voices: [{ id: 'zh-01' }] }],
+    },
+    aiSpeech: {
+      initialized: true,
+      englishInitialized: false,
+      prepareSpeech: vi.fn(),
+      preload: vi.fn(),
+      hasClip: vi.fn(() => true),
+      requestClip: vi.fn(async (options: { text: string }) => ({
+        sampleRate: 22050, duration: 1, text: options.text,
+      })),
+      buildBatch: vi.fn((clips: unknown[], _lang: string, _rate: number) => ({
+        buffer: { clips },
+        segments: clips.map((_clip, index) => ({
+          startSec: index * 1.2, endSec: index * 1.2 + 1,
+        })),
+        durationSec: clips.length * 1.2,
+        playbackRate: 1,
+      })),
+      playBatch: vi.fn(),
+      resume: vi.fn(() => true),
+      seek: vi.fn(() => true),
+      position: { state: 'playing', paused: false, currentTime: 0, duration: 10 },
+    },
+    ensureAiReady: vi.fn(async () => {}),
+    ensureEnglishAiReady: vi.fn(async () => {}),
+    clearSentenceGap: vi.fn(),
+    clearChunkGap: vi.fn(),
+    resetActivePlan: vi.fn(),
+    highlightCurrent: vi.fn(),
+    scheduleProgressSave: vi.fn(),
+    emitState: vi.fn(),
+    noteAiSpeed: vi.fn(),
+    speakUnits: vi.fn(),
+    advanceToNextSentence: vi.fn(),
+    fallbackFromAi: vi.fn(),
+  })
+  return reader
+}
+
+function batchHandlers(reader: ReturnType<typeof batchFixture>) {
+  const call = reader.aiSpeech.playBatch.mock.calls[0]
+  if (!call) throw new Error('no batch was played')
+  return call[1] as {
+    onStart: () => void
+    onProgress: (seconds: number) => void
+    onEnd: () => void
+    onError: (message: string) => void
+    onInterrupt: () => void
+  }
+}
+
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
 describe('ReaderController bilingual playback', () => {
@@ -273,6 +353,172 @@ describe('ReaderController bilingual playback', () => {
     expect(reader.aiSpeech.speak.mock.calls[0][0].nextChunks[0]).toMatchObject({
       lang: 'en', text: 'Hello.', rate: 0.96, volume: 0.7,
     })
+  })
+})
+
+describe('ReaderController continuous playback', () => {
+  it('merges the sentences that are already synthesized into one clip', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。'), unit(1, '第二句。'), unit(2, '第三句。')]
+    await reader.startBatch()
+
+    expect(reader.aiSpeech.playBatch).toHaveBeenCalledTimes(1)
+    const [buffer] = reader.aiSpeech.playBatch.mock.calls[0]
+    expect(buffer.clips).toHaveLength(3)
+    expect(reader.batch).toMatchObject({ positions: [0, 1, 2], index: -1 })
+    expect(reader.speakUnits).not.toHaveBeenCalled()
+  })
+
+  it('keeps the batch at the sentences that are ready', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。'), unit(1, '第二句。'), unit(2, '第三句。')]
+    reader.aiSpeech.hasClip = vi.fn(() => false)
+    await reader.startBatch()
+
+    const [buffer] = reader.aiSpeech.playBatch.mock.calls[0]
+    expect(buffer.clips).toHaveLength(1)
+    expect(reader.batch.positions).toEqual([0])
+    expect(reader.aiSpeech.preload).toHaveBeenCalledWith([
+      expect.objectContaining({ text: '第二句。' }),
+      expect.objectContaining({ text: '第三句。' }),
+    ])
+  })
+
+  it('stops the batch at a unit the media element cannot carry', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。'), unit(1, '你好。Hello.'), unit(2, '第三句。')]
+    await reader.startBatch()
+
+    expect(reader.batch.positions).toEqual([0])
+  })
+
+  it('leaves mixed units to the per-sentence chain', () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '你好。Hello.')]
+    expect(reader.batchCandidate()).toBe(false)
+
+    reader.speakCurrent()
+    expect(reader.speakUnits).toHaveBeenCalledWith(0)
+  })
+
+  it('tracks the sentence from the media position', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。'), unit(1, '第二句。'), unit(2, '第三句。')]
+    await reader.startBatch()
+    const handlers = batchHandlers(reader)
+
+    handlers.onStart()
+    expect(reader.isLoading).toBe(false)
+
+    handlers.onProgress(0.3)
+    expect(reader.sentenceIndex).toBe(0)
+    // Inside the pause after the first sentence the highlight must not move.
+    handlers.onProgress(1.1)
+    expect(reader.sentenceIndex).toBe(0)
+    handlers.onProgress(1.3)
+    expect(reader.sentenceIndex).toBe(1)
+    expect(reader.highlightCurrent).toHaveBeenCalled()
+    handlers.onProgress(2.5)
+    expect(reader.sentenceIndex).toBe(2)
+  })
+
+  it('advances past the batch without a separate gap clip', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。'), unit(1, '第二句。')]
+    await reader.startBatch()
+
+    batchHandlers(reader).onEnd()
+
+    expect(reader.batch).toBeNull()
+    expect(reader.sentenceIndex).toBe(1)
+    expect(reader.advanceToNextSentence).toHaveBeenCalledTimes(1)
+  })
+
+  it('jumps inside the batch instead of restarting playback', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。'), unit(1, '第二句。'), unit(2, '第三句。')]
+    await reader.startBatch()
+
+    expect(reader.seekInsideBatch(2)).toBe(true)
+    expect(reader.aiSpeech.seek).toHaveBeenCalledWith(2.4)
+    expect(reader.sentenceIndex).toBe(2)
+    expect(reader.seekInsideBatch(9)).toBe(false)
+  })
+
+  it('resumes a suspended clip before restarting the sentence', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。')]
+    await reader.startBatch()
+    const generation = reader.playbackGeneration
+    reader.speakCurrent = vi.fn()
+
+    reader.handlePlaybackInterrupt(generation)
+    expect(reader.speakCurrent).not.toHaveBeenCalled()
+
+    reader.aiSpeech.resume = vi.fn(() => false)
+    reader.handlePlaybackInterrupt(generation)
+    expect(reader.speakCurrent).toHaveBeenCalledTimes(1)
+  })
+
+  it('restarts the sentence when the clip is frozen on return to the foreground', async () => {
+    vi.useFakeTimers()
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。')]
+    await reader.startBatch()
+    reader.speakCurrent = vi.fn()
+    reader.aiSpeech.resume = vi.fn(() => false)
+
+    reader.verifyPlayback()
+    vi.advanceTimersByTime(400)
+
+    expect(reader.speakCurrent).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a healthy clip alone on return to the foreground', async () => {
+    vi.useFakeTimers()
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。')]
+    await reader.startBatch()
+    reader.speakCurrent = vi.fn()
+    let time = 5
+    Object.defineProperty(reader.aiSpeech, 'position', {
+      configurable: true,
+      get: () => ({ state: 'playing', paused: false, currentTime: (time += 1), duration: 100 }),
+    })
+
+    reader.verifyPlayback()
+    vi.advanceTimersByTime(400)
+
+    expect(reader.speakCurrent).not.toHaveBeenCalled()
+    expect(reader.aiSpeech.resume).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the per-sentence chain when synthesis fails', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。')]
+    reader.aiSpeech.requestClip = vi.fn(async () => {
+      throw new Error('合成失败')
+    })
+
+    await reader.startBatch()
+
+    expect(reader.aiSpeech.playBatch).not.toHaveBeenCalled()
+    expect(reader.speakUnits).toHaveBeenCalledTimes(1)
+  })
+
+  it('abandons a batch that a newer playback generation replaced', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。')]
+    const pending = deferred<unknown>()
+    reader.aiSpeech.requestClip = vi.fn(() => pending.promise)
+
+    const running = reader.startBatch()
+    reader.playbackGeneration += 1
+    pending.resolve({ sampleRate: 22050, duration: 1 })
+    await running
+
+    expect(reader.aiSpeech.playBatch).not.toHaveBeenCalled()
+    expect(reader.speakUnits).not.toHaveBeenCalled()
   })
 })
 

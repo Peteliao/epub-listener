@@ -23,6 +23,12 @@ import { BookLexiconService, type BookLexiconStatus } from '@/core/tts/BookLexic
 import { SherpaDriver, type SherpaStats, type SherpaSynthesisOptions } from '@/core/tts/SherpaDriver'
 import type { MediaSinkDiagnostics } from '@/core/tts/MediaAudioSink'
 import {
+  segmentIndexAt,
+  type AudioBatch,
+  type BatchClip,
+  type BatchSegment,
+} from '@/core/tts/AudioBatch'
+import {
   buildSpeechUnits,
   groupCharsForRtf,
   type SpeechUnit,
@@ -54,10 +60,25 @@ interface SpeechChunk extends LanguageSegment {
   nextChunks: LanguageSegment[]
 }
 
+/** A continuous clip covering several sentences, with their media positions. */
+interface ActiveBatch {
+  generation: number
+  /** Unit positions in playback order; parallel to `segments`. */
+  positions: number[]
+  segments: BatchSegment[]
+  index: number
+}
+
 const PREFETCH_CHUNKS = 3
 const PREWARM_DELAY_MS = 3000
 const SLOW_RTF_THRESHOLD = 0.8
 const SLOW_RTF_STREAK = 3
+/** Sentences merged into one media resource; more means fewer background swaps. */
+const BATCH_MAX_UNITS = 8
+const BATCH_PREFETCH_UNITS = 8
+/** Foreground check: a playing clip must advance within this window. */
+const HEALTH_CHECK_MS = 400
+const MAX_INTERRUPT_RESTARTS = 3
 
 const HAN_LETTER = /\p{Script=Han}/gu
 const LATIN_LETTER = /\p{Script=Latin}/gu
@@ -206,6 +227,11 @@ export class ReaderController {
   private lastSampledEnAudioMs: number | null = null
   private prewarmTimer: number | null = null
   private prewarmStarted = false
+  private batch: ActiveBatch | null = null
+  private interruptRestarts = 0
+  /** The next playback comes from a restart and must not renew the budget. */
+  private restarting = false
+  private healthTimer: number | null = null
   private slowRtfStreak = 0
   private slowAiNoticeShown = false
   private lastRtfSynthMs: number | null = null
@@ -218,6 +244,11 @@ export class ReaderController {
       return
     }
     this.showEnglishSkipNotice()
+    this.verifyPlayback()
+  }
+
+  private readonly handlePageShow = () => {
+    this.verifyPlayback()
   }
 
   private readonly handlePageHide = () => {
@@ -253,6 +284,7 @@ export class ReaderController {
       previous: () => this.previousSentence(),
     })
     document.addEventListener('visibilitychange', this.handleVisibility)
+    window.addEventListener('pageshow', this.handlePageShow)
     window.addEventListener('pagehide', this.handlePageHide)
     this.attachStageTaps()
   }
@@ -826,6 +858,10 @@ export class ReaderController {
     this.clearSentenceGap()
     this.clearChunkGap()
     this.resetActivePlan()
+    this.batch = null
+    this.interruptRestarts = 0
+    this.restarting = false
+    this.clearHealthTimer()
     this.speech.cancel()
     this.aiSpeech.cancel()
     this.lastActiveEngine = this.activeEngine ?? this.lastActiveEngine
@@ -893,6 +929,7 @@ export class ReaderController {
     }
 
     const target = clamp(index, 0, this.sentenceCount - 1)
+    if (this.isPlaying && this.seekInsideBatch(target)) return
     this.setPositionFromSentence(target)
     this.clearSentenceGap()
     this.clearChunkGap()
@@ -979,6 +1016,8 @@ export class ReaderController {
     this.playbackGeneration += 1
     this.clearSentenceGap()
     this.clearChunkGap()
+    this.clearHealthTimer()
+    this.batch = null
     if (this.prewarmTimer !== null) {
       window.clearTimeout(this.prewarmTimer)
       this.prewarmTimer = null
@@ -1010,6 +1049,7 @@ export class ReaderController {
     this.stageTapAbort = null
 
     document.removeEventListener('visibilitychange', this.handleVisibility)
+    window.removeEventListener('pageshow', this.handlePageShow)
     window.removeEventListener('pagehide', this.handlePageHide)
   }
 
@@ -1253,6 +1293,25 @@ export class ReaderController {
   private speakCurrent(startIndex = 0): void {
     if (!this.isPlaying || this.destroyed) return
 
+    if (!this.currentUnit()) {
+      void this.advanceAfterSentenceEnd()
+      return
+    }
+
+    // A locked screen only keeps the media element alive, so a chain of
+    // per-sentence clips and callbacks is the fragile part; one continuous
+    // clip is not.
+    if (startIndex === 0 && this.batchCandidate()) {
+      void this.startBatch()
+      return
+    }
+
+    this.speakUnits(startIndex)
+  }
+
+  private speakUnits(startIndex = 0): void {
+    if (!this.isPlaying || this.destroyed) return
+
     const unit = this.currentUnit()
     if (!unit) {
       void this.advanceAfterSentenceEnd()
@@ -1260,11 +1319,7 @@ export class ReaderController {
     }
 
     const chineseOffline = this.chineseOfflineActive()
-    const useAi =
-      (this.settings.engine === 'sherpa' ||
-        !this.speech.supported ||
-        chineseOffline) &&
-      !this.aiFallback
+    const useAi = this.useAiEngine()
     const segments = splitLanguageSegments(unit.speechText)
     const plan = this.buildSpeechPlan(
       segments.length ? segments : [{ text: unit.speechText, lang: 'zh' }],
@@ -1283,6 +1338,8 @@ export class ReaderController {
     this.clearSentenceGap()
     this.clearChunkGap()
     this.resetActivePlan()
+    this.batch = null
+    this.restarting = false
     this.isLoading = true
 
     if (!this.pocketActive) {
@@ -1307,6 +1364,270 @@ export class ReaderController {
     } else {
       this.runSpeechPlan(plan, index, generation)
     }
+  }
+
+  private useAiEngine(): boolean {
+    return (
+      (this.settings.engine === 'sherpa' ||
+        !this.speech.supported ||
+        this.chineseOfflineActive()) &&
+      !this.aiFallback
+    )
+  }
+
+  /**
+   * The single chunk a unit contributes to a continuous clip, or null when the
+   * unit needs the per-sentence chain (mixed languages, system voice, or an
+   * English run the lock screen skips).
+   */
+  private batchEntry(
+    unit: SpeechUnit,
+  ): { chunk: SpeechChunk; gapAfterMs: number } | null {
+    if (!this.useAiEngine()) return null
+    const segments = splitLanguageSegments(unit.speechText)
+    const plan = this.prepareSpeechChunks(
+      segments.length ? segments : [{ text: unit.speechText, lang: 'zh' }],
+      true,
+      this.chineseOfflineActive(),
+    )
+    if (plan.length !== 1) return null
+    const chunk = plan[0]!
+    if (chunk.engine !== 'ai' || this.shouldSkipChunk(chunk)) return null
+
+    return {
+      chunk,
+      gapAfterMs: sentenceGapMs(unit.text, {
+        paragraphEnd: unit.paragraphEnd,
+        rate: this.settings.rate,
+        grouped: this.settings.groupSentences,
+        scale: PAUSE_PRESET_SCALES[this.settings.pausePreset],
+      }),
+    }
+  }
+
+  private batchCandidate(): boolean {
+    if (!this.offlineAudioActive || this.aiFallback) return false
+    if (!this.aiStatus.supported) return false
+    const unit = this.currentUnit()
+    return unit !== null && this.batchEntry(unit) !== null
+  }
+
+  private async startBatch(): Promise<void> {
+    const start = this.unitPosition()
+    if (start < 0) {
+      this.speakUnits()
+      return
+    }
+
+    const generation = ++this.playbackGeneration
+    this.clearSentenceGap()
+    this.clearChunkGap()
+    this.resetActivePlan()
+    this.batch = null
+    this.isLoading = true
+    if (!this.pocketActive) {
+      this.highlightCurrent({
+        scroll: this.settings.autoScroll,
+        behavior: 'smooth',
+      })
+    }
+    this.speech.cancelActive()
+    this.aiSpeech.prepareSpeech()
+    this.scheduleProgressSave()
+    this.emitState()
+
+    const current = () =>
+      generation === this.playbackGeneration && this.isPlaying && !this.destroyed
+
+    try {
+      const entries: Array<{
+        position: number
+        request: SherpaSynthesisOptions
+        gapAfterMs: number
+      }> = []
+      let lang: 'zh' | 'en' | null = null
+      for (
+        let position = start;
+        position < this.units.length && entries.length < BATCH_MAX_UNITS;
+        position += 1
+      ) {
+        const entry = this.batchEntry(this.units[position]!)
+        if (!entry) break
+        if (lang && entry.chunk.lang !== lang) break
+        lang = entry.chunk.lang
+        entries.push({
+          position,
+          request: this.aiRequest(entry.chunk),
+          gapAfterMs: entry.gapAfterMs,
+        })
+      }
+      if (!entries.length || !lang) throw new Error('当前句子不适合连续播放。')
+
+      if (lang === 'zh') await this.ensureAiReady()
+      else await this.ensureEnglishAiReady()
+      if (!current()) return
+
+      const clips: BatchClip[] = []
+      const positions: number[] = []
+      for (const entry of entries) {
+        if (!current()) return
+        // Only extend with clips that already exist: synthesizing more would
+        // delay the sentence the listener is waiting for.
+        if (clips.length > 0 && !this.aiSpeech.hasClip(entry.request)) break
+        const buffer = await this.aiSpeech.requestClip(entry.request)
+        if (!current()) return
+        clips.push({ buffer, gapAfterMs: entry.gapAfterMs })
+        positions.push(entry.position)
+      }
+      if (!clips.length) throw new Error('离线音色没有返回音频。')
+
+      const built = this.aiSpeech.buildBatch(
+        clips,
+        lang,
+        entries[0]!.request.rate,
+      )
+      if (!current()) return
+      this.playBatch(built, positions, lang, generation)
+    } catch {
+      if (!current()) return
+      // The per-sentence chain already knows how to report and fall back.
+      this.speakUnits()
+    }
+  }
+
+  private playBatch(
+    built: AudioBatch & { playbackRate: number },
+    positions: number[],
+    lang: 'zh' | 'en',
+    generation: number,
+  ): void {
+    this.batch = { generation, positions, segments: built.segments, index: -1 }
+    this.activeEngine = 'sherpa'
+    this.lastActiveEngine = 'sherpa'
+    this.activeLang = lang
+    this.lastActiveLang = lang
+    if (!this.restarting) this.interruptRestarts = 0
+    this.restarting = false
+
+    this.aiSpeech.playBatch(
+      built.buffer,
+      {
+        onStart: () => {
+          if (generation !== this.playbackGeneration || !this.isPlaying) return
+          this.noteAiSpeed(lang)
+          this.isLoading = false
+          this.emitState()
+        },
+        onProgress: (seconds) => this.syncBatchPosition(seconds, generation),
+        onEnd: () => this.finishBatch(positions, generation),
+        onError: (message) => {
+          if (generation !== this.playbackGeneration) return
+          this.batch = null
+          this.fallbackFromAi(message)
+        },
+        onInterrupt: () => this.handlePlaybackInterrupt(generation),
+      },
+      built.playbackRate,
+    )
+
+    this.prefetchBatchAfter(positions[positions.length - 1]! + 1, lang)
+    this.emitState()
+  }
+
+  private syncBatchPosition(seconds: number, generation: number): void {
+    const batch = this.batch
+    if (!batch || batch.generation !== generation) return
+    if (generation !== this.playbackGeneration) return
+
+    const index = segmentIndexAt(batch.segments, seconds)
+    if (index < 0 || index === batch.index) return
+    batch.index = index
+    // Reaching a new sentence proves the media channel still works, so the
+    // restart budget is restored.
+    this.interruptRestarts = 0
+
+    const unit = this.units[batch.positions[index]!]
+    if (!unit) return
+    this.sentenceIndex = unit.start
+    this.sentenceEndIndex = unit.end
+    if (!this.pocketActive) {
+      this.highlightCurrent({
+        scroll: this.settings.autoScroll,
+        behavior: 'smooth',
+      })
+    }
+    this.scheduleProgressSave()
+    this.emitState()
+  }
+
+  private finishBatch(positions: number[], generation: number): void {
+    if (generation !== this.playbackGeneration || !this.isPlaying) return
+    const last = positions[positions.length - 1]
+    const unit = last === undefined ? null : (this.units[last] ?? null)
+    this.batch = null
+    if (unit) {
+      this.sentenceIndex = unit.start
+      this.sentenceEndIndex = unit.end
+    }
+    this.advanceToNextSentence()
+  }
+
+  private prefetchBatchAfter(from: number, lang: 'zh' | 'en'): void {
+    const chunks: SherpaSynthesisOptions[] = []
+    for (
+      let position = from;
+      position < this.units.length && chunks.length < BATCH_PREFETCH_UNITS;
+      position += 1
+    ) {
+      const entry = this.batchEntry(this.units[position]!)
+      if (!entry || entry.chunk.lang !== lang) break
+      chunks.push(this.aiRequest(entry.chunk))
+    }
+    if (chunks.length) this.aiSpeech.preload(chunks)
+  }
+
+  private handlePlaybackInterrupt(generation: number): void {
+    if (this.destroyed || !this.isPlaying) return
+    if (generation !== this.playbackGeneration) return
+    if (this.aiSpeech.resume()) return
+    this.restartAfterInterrupt(generation)
+  }
+
+  private restartAfterInterrupt(generation: number): void {
+    if (this.destroyed || !this.isPlaying) return
+    if (generation !== this.playbackGeneration) return
+    if (this.interruptRestarts >= MAX_INTERRUPT_RESTARTS) return
+    this.interruptRestarts += 1
+    this.restarting = true
+    this.batch = null
+    this.speakCurrent()
+  }
+
+  /**
+   * The screen came back: iOS may have suspended the element without ending the
+   * clip, and background timers cannot be trusted to have noticed.
+   */
+  private verifyPlayback(): void {
+    if (this.destroyed || !this.isPlaying || !this.offlineAudioActive) return
+    if (this.healthTimer !== null) window.clearTimeout(this.healthTimer)
+
+    const generation = this.playbackGeneration
+    const before = this.aiSpeech.position
+    this.healthTimer = window.setTimeout(() => {
+      this.healthTimer = null
+      if (this.destroyed || !this.isPlaying) return
+      if (generation !== this.playbackGeneration) return
+
+      const after = this.aiSpeech.position
+      if (after.state !== 'playing' && after.state !== 'gap') return
+      if (this.batch) this.syncBatchPosition(after.currentTime, generation)
+      if (!after.paused && after.currentTime > before.currentTime) {
+        this.interruptRestarts = 0
+        return
+      }
+      if (this.aiSpeech.resume()) return
+      this.restartAfterInterrupt(generation)
+    }, HEALTH_CHECK_MS)
   }
 
   private buildSpeechPlan(
@@ -1584,6 +1905,7 @@ export class ReaderController {
               if (generation !== this.playbackGeneration) return
               this.fallbackFromAi(message)
             },
+            onInterrupt: () => this.handlePlaybackInterrupt(generation),
           },
         )
         return
@@ -2061,6 +2383,32 @@ export class ReaderController {
       window.clearTimeout(this.chunkGapTimer)
       this.chunkGapTimer = null
     }
+  }
+
+  private clearHealthTimer(): void {
+    if (this.healthTimer !== null) {
+      window.clearTimeout(this.healthTimer)
+      this.healthTimer = null
+    }
+  }
+
+  /**
+   * Lock-screen next/previous inside a continuous clip: moving the media
+   * position needs no src swap, which is the part iOS refuses in the
+   * background.
+   */
+  private seekInsideBatch(sentence: number): boolean {
+    const batch = this.batch
+    if (!batch || batch.generation !== this.playbackGeneration) return false
+    const index = batch.positions.findIndex(
+      (position) => this.units[position]?.start === sentence,
+    )
+    if (index < 0) return false
+    const startSec = batch.segments[index]?.startSec
+    if (startSec === undefined) return false
+    if (!this.aiSpeech.seek(startSec)) return false
+    this.syncBatchPosition(startSec, batch.generation)
+    return true
   }
 
   /** The engine the listener explicitly selected; drives the lock-screen skip. */
