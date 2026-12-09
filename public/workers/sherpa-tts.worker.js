@@ -769,6 +769,16 @@ function pinyinToolkit() {
   return self.pinyinPro && typeof self.pinyinPro.pinyin === 'function' ? self.pinyinPro : null
 }
 
+function whitelistedReading(reading, frontend) {
+  if (!reading || typeof reading !== 'string') return null
+  // Neutral tones come back as base+0, while the model's token table stores
+  // them without the number.
+  for (const candidate of [reading, reading.replace(/0$/, '')]) {
+    if (frontend.tokens.has(candidate)) return [candidate]
+  }
+  return null
+}
+
 function fallbackHanTokens(chars, index, frontend) {
   if (!HAN_CHAR.test(chars[index])) return null
   const toolkit = pinyinToolkit()
@@ -787,12 +797,37 @@ function fallbackHanTokens(chars, index, frontend) {
   }
   const reading = readings && readings[index - from]
   if (!reading || reading === chars[index]) return null
-  // Neutral tones come back as base+0, while the model's token table stores
-  // them without the number.
-  for (const candidate of [reading, reading.replace(/0$/, '')]) {
-    if (frontend.tokens.has(candidate)) return [candidate]
+  return whitelistedReading(reading, frontend)
+}
+
+// The model lexicon stores one base reading per character, so a compound it
+// does not know always falls back to that single reading (行 xing2 in 银行行长,
+// 重 zhong4 in 重庆). pinyin-pro resolves these from the surrounding text, and
+// a reading is only used when the model has a token for it. 地 stays out on
+// purpose: the book overlay knows adverbial 地 better than pinyin-pro.
+const CONTEXT_POLYPHONES = new Set(Array.from('了着得长重行乐处还发觉为好数调降盛一不'))
+const CONTEXT_BOUNDARY = new Set([WORD_JOINER, UTTERANCE_RESET, SEAMLESS_UTTERANCE_RESET])
+
+function contextPolyphoneTokens(chars, index, frontend) {
+  if (!CONTEXT_POLYPHONES.has(chars[index])) return null
+  const toolkit = pinyinToolkit()
+  if (!toolkit) return null
+  // Stay inside the current segment: a boundary marker starts a fresh lookup.
+  let from = index
+  let to = index + 1
+  while (from > 0 && index - from < FALLBACK_CONTEXT_CHARS && !CONTEXT_BOUNDARY.has(chars[from - 1])) from -= 1
+  while (to < chars.length && to - index <= FALLBACK_CONTEXT_CHARS && !CONTEXT_BOUNDARY.has(chars[to])) to += 1
+  let readings
+  try {
+    readings = toolkit.pinyin(chars.slice(from, to).join(''), {
+      type: 'array',
+      toneType: 'num',
+      v: true,
+    })
+  } catch {
+    return null
   }
-  return null
+  return whitelistedReading(readings && readings[index - from], frontend)
 }
 
 /**
@@ -867,6 +902,11 @@ function matchaTextToTokens(text, frontend, options = {}) {
         }
         matchedLength = 1
         phones = fallback
+      } else if (matchedLength === 1 && !coverageOnly) {
+        // A single-character lexicon hit is only the base reading of a
+        // polyphone; let the surrounding word decide when pinyin-pro knows it.
+        const contextual = contextPolyphoneTokens(chars, index, frontend)
+        if (contextual) phones = contextual
       }
       if (!coverageOnly) {
         for (const phone of phones) {

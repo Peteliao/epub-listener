@@ -255,6 +255,19 @@ describe('generateBookLexicon', () => {
     expect(result.stats.truncated).toBe(1)
   })
 
+  it('keeps a polyphone word ahead of a more frequent single-tone pair', () => {
+    const result = generate(['银行。一个。一个。一个。一个。'], {
+      lexiconText: ['银 yin2', '行 xing2', '一 yi1', '个 ge4'].join('\n'),
+      tokensText: ['yin2', 'xing2', 'hang2', 'yi1', 'yi2', 'yi4', 'ge4'].join('\n'),
+      curatedOverlay: '',
+      maxEntries: 1,
+    })
+    expect(result.entries).toEqual([
+      { word: '银行', reading: 'yin2 hang2', count: 1 },
+    ])
+    expect(result.stats.truncated).toBe(1)
+  })
+
   it('counts repeated occurrences and keeps the overlay deterministic', () => {
     const first = generate(['尽管下雨。', '尽管很冷。'], {
       lexiconText: ['尽 jin4', '管 guan3'].join('\n'),

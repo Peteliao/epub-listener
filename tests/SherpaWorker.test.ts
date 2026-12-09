@@ -127,6 +127,7 @@ function runtime(options: {
   const self = {
     postMessage: (message: Packet) => messages.push(message),
     onmessage: (_event: { data: Packet }) => {},
+    pinyinPro: undefined as { pinyin: (text: string) => string[] } | undefined,
     Module: vi.fn(async () => module),
     createOfflineTts,
     crypto: {
@@ -863,5 +864,111 @@ describe('enhancePcm', () => {
     // Gain scaling applies, so the final ramp sample only needs to stay above
     // digital zero instead of the old threshold.
     expect(Math.abs(lastInputSample)).toBeGreaterThan(0.0002)
+  })
+})
+
+describe('context polyphone readings', () => {
+  const context = createContext({ self: {} as Record<string, unknown>, TextDecoder, TextEncoder })
+  runInContext(source, context)
+
+  function tokens(text: string, lexicon: string, tokensText: string): FrontendResult {
+    context.input = text
+    context.lexicon = lexicon
+    context.tokens = tokensText
+    return runInContext(
+      'matchaTextToTokens(input, createMatchaFrontend(lexicon, tokens))',
+      context,
+    ) as FrontendResult
+  }
+
+  function withToolkit(pinyin: (text: string) => string[], run: () => void): void {
+    ;(context.self as Record<string, unknown>).pinyinPro = { pinyin }
+    try {
+      run()
+    } finally {
+      delete (context.self as Record<string, unknown>).pinyinPro
+    }
+  }
+
+  const SINGLE_CHONGQING = '重 zhong4\n庆 qing4\n'
+  const SINGLE_TOKENS = 'zhong4 1\nqing4 2\nchong2 3\n'
+
+  it('replaces the single-char base reading with the context reading', () => {
+    const windows: string[] = []
+    withToolkit((text) => {
+      windows.push(text)
+      return Array.from(text, (char) => (char === '重' ? 'chong2' : 'qing4'))
+    }, () => {
+      expect(tokens('重庆', SINGLE_CHONGQING, SINGLE_TOKENS))
+        .toEqual({ supported: true, tokens: ['chong2', 'qing4'] })
+    })
+    expect(windows).toEqual(['重庆'])
+  })
+
+  it('keeps a longer lexicon word ahead of the context reading', () => {
+    const pinyin = vi.fn(() => ['chong2'])
+    withToolkit(pinyin, () => {
+      expect(tokens(
+        '重庆',
+        `${SINGLE_CHONGQING}重庆 zhong4 qing4\n`,
+        SINGLE_TOKENS,
+      )).toEqual({ supported: true, tokens: ['zhong4', 'qing4'] })
+    })
+    expect(pinyin).not.toHaveBeenCalled()
+  })
+
+  it('reads the context inside the current segment only', () => {
+    const windows: string[] = []
+    withToolkit((text) => {
+      windows.push(text)
+      if (text.includes('银')) return Array.from(text, (char) => (char === '行' ? 'hang2' : 'yin2'))
+      return Array.from(text, () => 'zhang3')
+    }, () => {
+      expect(tokens(
+        '银行\u200b长',
+        '银 yin2\n行 xing2\n长 chang2\n',
+        'yin2 1\nxing2 2\nhang2 3\nchang2 4\nzhang3 5\n',
+      )).toEqual({ supported: true, tokens: ['yin2', 'hang2', 'zhang3'] })
+    })
+    expect(windows.every((text) => !/[\u200b\u2060\u2061]/.test(text))).toBe(true)
+  })
+
+  it('keeps the lexicon reading when the context reading has no model token', () => {
+    withToolkit(() => ['chong2'], () => {
+      expect(tokens('重庆', SINGLE_CHONGQING, 'zhong4 1\nqing4 2\n'))
+        .toEqual({ supported: true, tokens: ['zhong4', 'qing4'] })
+    })
+  })
+
+  it('leaves the base reading alone when pinyin-pro is unavailable', () => {
+    expect(tokens('重庆', SINGLE_CHONGQING, SINGLE_TOKENS))
+      .toEqual({ supported: true, tokens: ['zhong4', 'qing4'] })
+  })
+
+  it('applies real 一/不 sandhi and heteronym readings from the bundled pinyin-pro', () => {
+    const real = createContext({ self: {} as Record<string, unknown>, TextDecoder, TextEncoder })
+    runInContext(source, real)
+    runInContext(
+      readFileSync(new URL('../public/vendor/pinyin-pro.js', import.meta.url), 'utf8'),
+      real,
+    )
+    ;(real.self as Record<string, unknown>).pinyinPro = runInContext('pinyinPro', real)
+    const lexicon = '重 zhong4\n庆 qing4\n一 yi1\n天 tian1\n不 bu4\n对 dui4\n'
+    const tokensText = [
+      'zhong4', 'qing4', 'chong2', 'yi1', 'yi4', 'tian1', 'bu4', 'bu2', 'dui4',
+    ].map((symbol, id) => `${symbol} ${id}`).join('\n')
+    const read = (text: string) => {
+      real.input = text
+      real.lexicon = lexicon
+      real.tokens = tokensText
+      return runInContext(
+        'matchaTextToTokens(input, createMatchaFrontend(lexicon, tokens))',
+        real,
+      ) as FrontendResult
+    }
+
+    expect(read('重庆')).toEqual({ supported: true, tokens: ['chong2', 'qing4'] })
+    expect(read('一天')).toEqual({ supported: true, tokens: ['yi4', 'tian1'] })
+    expect(read('不对')).toEqual({ supported: true, tokens: ['bu2', 'dui4'] })
   })
 })

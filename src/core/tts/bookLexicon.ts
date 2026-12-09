@@ -33,6 +33,13 @@ export const TRAINED_NEUTRAL_PHONES: ReadonlySet<string> = new Set(
 const DE_SINGLE_CHAR_STEMS = new Set([
   '猛', '啪', '忽', '倏', '霍', '蓦', '突', '怎', '恁',
 ])
+// Context-dependent characters: a captured overlay row for one of these is
+// more valuable at the 2000-entry cap than a repeated single-tone pair.
+const CONTEXT_POLYPHONES = new Set(Array.from('了着得地长重行乐处还发觉为好数调降盛'))
+
+function containsPolyphone(word: string): boolean {
+  return Array.from(word).some((char) => CONTEXT_POLYPHONES.has(char))
+}
 // 4-char stems starting with these read as fixed adverbial frames.
 const DE_PATTERN_STARTS = new Set(['一', '不', '无', '有', '大', '小', '自'])
 // After these characters 地 is far more likely to start a noun than to be a particle.
@@ -841,6 +848,11 @@ export function generateBookLexicon(input: BookLexiconInput): BookLexiconResult 
     const leftDe = adverbialDe.has(left.word) ? 1 : 0
     const rightDe = adverbialDe.has(right.word) ? 1 : 0
     if (leftDe !== rightDe) return rightDe - leftDe
+    // A row that pins a context-dependent reading is worth more than a row a
+    // single-tone pair happens to repeat, so polyphone words win the quota.
+    const leftPolyphone = containsPolyphone(left.word) ? 1 : 0
+    const rightPolyphone = containsPolyphone(right.word) ? 1 : 0
+    if (leftPolyphone !== rightPolyphone) return rightPolyphone - leftPolyphone
     if (left.count !== right.count) return right.count - left.count
     const lengthDiff =
       Array.from(right.word).length - Array.from(left.word).length
