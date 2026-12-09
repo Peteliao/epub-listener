@@ -5,6 +5,10 @@ import { createContext, runInContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 
 const source = readFileSync(new URL('../public/workers/sherpa-tts.worker.js', import.meta.url), 'utf8')
+// enhancePcm always pads the result: 40ms of digital zero before the first
+// speech window and 50ms after the last one, at the mock's 22050Hz.
+const PCM_HEAD_PAD = Math.round(22050 * 0.04)
+const PCM_TAIL_PAD = Math.round(22050 * 0.05)
 const encoder = new TextEncoder()
 const BASE_LEXICON = `# Static longest-match fixture
 你 ni3
@@ -28,7 +32,8 @@ const OVERLAY = '重庆 chong2 qing4\n会计 kuai4 ji4\n'
 const PATCHED_LEXICON = `${BASE_LEXICON}${OVERLAY}`
 const TOKEN_SYMBOLS = [
   'ni3', 'hao3', 'xue2', 'hui4', 'ji4', 'kuai4', 'zhong4', 'chong2', 'qing4',
-  'yin2', 'xing2', 'hang2', 'shi4', 'jie4', 'xie4', 'tian1', 'di4', ',', '.', '!', '?', '"',
+  'yin2', 'xing2', 'hang2', 'shi4', 'jie4', 'xie4', 'tian1', 'di4',
+  ',', '.', '!', '?', '"',
 ]
 const TOKENS_TEXT = TOKEN_SYMBOLS.map((symbol, id) => `${symbol} ${id}`).join('\n')
 const MODEL_PARTS = [
@@ -536,7 +541,7 @@ describe('Sherpa worker Matcha frontend', () => {
       ['你好', undefined],
       ['重庆', undefined],
     ])
-    expect(new Float32Array(result(worker, 'native-parts').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2)
+    expect(new Float32Array(result(worker, 'native-parts').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + (2 + 2646 + 2) + PCM_TAIL_PAD)
   })
 
   it('sends the application G2P as empty text plus a complete token sequence', async () => {
@@ -578,7 +583,7 @@ describe('Sherpa worker Matcha frontend', () => {
       frontend: 'matcha-g2p-v1',
       tokenCount: 4,
     })
-    expect(new Float32Array(result(worker, 'g2p-parts').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2)
+    expect(new Float32Array(result(worker, 'g2p-parts').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + (2 + 2646 + 2) + PCM_TAIL_PAD)
   })
 
   it('pre-converts U+2061 parts and crossfades instead of adding the 120ms gap', async () => {
@@ -594,7 +599,7 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(result(worker, 'g2p-seam')).toMatchObject({
       frontend: 'matcha-g2p-v1', tokenCount: 5,
     })
-    expect(new Float32Array(result(worker, 'g2p-seam').samples as ArrayBuffer)).toHaveLength(3)
+    expect(new Float32Array(result(worker, 'g2p-seam').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + 3 + PCM_TAIL_PAD)
   })
 
   it('keeps punctuation-only reset parts as zero-sample PCM with the 120ms join', async () => {
@@ -608,7 +613,7 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(result(worker, 'empty-reset-part')).toMatchObject({
       frontend: 'matcha-g2p-v1', tokenCount: 2,
     })
-    expect(new Float32Array(result(worker, 'empty-reset-part').samples as ArrayBuffer)).toHaveLength(2646 + 2)
+    expect(new Float32Array(result(worker, 'empty-reset-part').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + (2646 + 2) + PCM_TAIL_PAD)
   })
 
   it.each([undefined, 'matcha-g2p-v1'])(
@@ -628,7 +633,7 @@ describe('Sherpa worker Matcha frontend', () => {
         frontend: 'native-fallback',
         tokenCount: null,
       })
-      expect(new Float32Array(result(worker, 'fallback').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2)
+      expect(new Float32Array(result(worker, 'fallback').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + (2 + 2646 + 2) + PCM_TAIL_PAD)
     },
   )
 
@@ -755,5 +760,66 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(worker.generateWithConfig.mock.calls[0]![0]).toBe('你'.repeat(8193))
     expect(worker.generateWithConfig.mock.calls[0]![1]).not.toHaveProperty('tokens')
     expect(result(worker, 'too-many')).toMatchObject({ frontend: 'native-fallback', tokenCount: null })
+  })
+})
+
+describe('enhancePcm', () => {
+  const RATE = 22050
+  const HEAD_PAD = Math.round(RATE * 0.04)
+  const TAIL_PAD = Math.round(RATE * 0.05)
+
+  function silence(ms: number): Float32Array {
+    return new Float32Array(Math.round((RATE * ms) / 1000))
+  }
+
+  function tone(ms: number, amplitude: number): Float32Array {
+    return new Float32Array(Math.round((RATE * ms) / 1000)).fill(amplitude)
+  }
+
+  function concat(...parts: Float32Array[]): Float32Array {
+    const output = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0))
+    let offset = 0
+    for (const part of parts) {
+      output.set(part, offset)
+      offset += part.length
+    }
+    return output
+  }
+
+  function enhance(samples: Float32Array): Float32Array {
+    pureContext.samples = samples
+    pureContext.rate = RATE
+    return runInContext('enhancePcm(samples, rate)', pureContext) as Float32Array
+  }
+
+  it('pads 40ms of digital zero before speech and 50ms after it', () => {
+    const output = enhance(concat(silence(50), tone(100, 0.2), silence(100)))
+
+    expect(output.subarray(0, HEAD_PAD).every((value) => value === 0)).toBe(true)
+    expect(output.subarray(output.length - TAIL_PAD).every((value) => value === 0)).toBe(true)
+    expect(output.subarray(HEAD_PAD, HEAD_PAD + 5).some((value) => Math.abs(value) > 0.05)).toBe(true)
+    expect(output.length).toBeGreaterThan(HEAD_PAD + 100 * RATE / 1000 + TAIL_PAD)
+  })
+
+  it('never fades a speech sample at the clip edge', () => {
+    const output = enhance(concat(silence(20), tone(100, 0.2), silence(20)))
+    const firstSpeech = HEAD_PAD + 1
+
+    expect(output[firstSpeech]).toBeGreaterThan(0.05)
+    expect(output[firstSpeech]).toBe(output[firstSpeech + 1])
+  })
+
+  it('keeps a quiet decay tail that the old 0.0018 threshold cut off', () => {
+    const ramp = new Float32Array(Math.round(RATE * 0.03))
+    for (let i = 0; i < ramp.length; i += 1) {
+      ramp[i] = 0.0015 - (0.001 * i) / (ramp.length - 1)
+    }
+    const input = concat(tone(50, 0.2), ramp)
+    const output = enhance(input)
+    const lastInputSample = output[HEAD_PAD + input.length - 1]!
+
+    // Gain scaling applies, so the final ramp sample only needs to stay above
+    // digital zero instead of the old threshold.
+    expect(Math.abs(lastInputSample)).toBeGreaterThan(0.0002)
   })
 })

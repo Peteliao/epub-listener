@@ -166,7 +166,9 @@ function trimForSeamlessJoin(samples, sampleRate) {
     if (value > peak) peak = value
   }
   if (!count || peak < 1e-6) return samples
-  const floor = peak * 0.02
+  // Mirrors the worker: 2% of peak cuts quiet consonants; the low absolute
+  // floor keeps decay tails like 垣 intact.
+  const floor = Math.min(peak * 0.004, 0.0012)
   let first = -1
   let last = -1
   for (let index = 0; index < count; index += 1) {
@@ -175,14 +177,14 @@ function trimForSeamlessJoin(samples, sampleRate) {
     last = index
   }
   if (first < 0) return samples
-  const margin = Math.round(sampleRate * 0.02)
+  const margin = Math.round(sampleRate * 0.03)
   const from = Math.max(0, first * frame - margin)
   const to = Math.min(samples.length, (last + 1) * frame + margin)
   return samples.subarray(from, to)
 }
 
-/** Mirror of the worker's registered U+2061 seam: trim + 20ms equal-power crossfade. */
-export function joinSeamlessPcmParts(results, fadeMs = 20) {
+/** Mirror of the worker's registered U+2061 seam: trim + 7ms equal-power crossfade. */
+export function joinSeamlessPcmParts(results, fadeMs = 7) {
   if (!results.length) return new Float32Array(0)
   const sampleRate = results[0].sampleRate
   const prepared = results.map((item) => trimForSeamlessJoin(item.samples, sampleRate))

@@ -52,11 +52,11 @@ const slots = {
 }
 
 // U+2060 starts a fresh utterance with a 120ms pause; U+2061 is a registered
-// word-internal fusion seam joined with a 20ms equal-power crossfade.
+// word-internal fusion seam joined with a 6–8ms equal-power crossfade.
 const UTTERANCE_RESET = '\u2060'
 const SEAMLESS_UTTERANCE_RESET = '\u2061'
 const UTTERANCE_RESET_GAP_MS = 120
-const SEAMLESS_FADE_MS = 20
+const SEAMLESS_FADE_MS = 7
 const WORD_JOINER = '\u200b'
 const MATCHA_FRONTEND_VERSION = 'matcha-g2p-v1'
 const MATCHA_NATIVE_FRONTEND = 'native'
@@ -127,7 +127,9 @@ function trimForSeamlessJoin(samples, sampleRate) {
     if (value > peak) peak = value
   }
   if (!count || peak < 1e-6) return samples
-  const floor = peak * 0.02
+  // A record-relative floor still trims quiet consonants on loud words, and 2%
+  // of peak erased the decay tail of 垣. Keep a very low absolute floor as well.
+  const floor = Math.min(peak * 0.004, 0.0012)
   let first = -1
   let last = -1
   for (let index = 0; index < count; index += 1) {
@@ -136,7 +138,7 @@ function trimForSeamlessJoin(samples, sampleRate) {
     last = index
   }
   if (first < 0) return samples
-  const margin = Math.round(sampleRate * 0.02)
+  const margin = Math.round(sampleRate * 0.03)
   const from = Math.max(0, first * frame - margin)
   const to = Math.min(samples.length, (last + 1) * frame + margin)
   return samples.subarray(from, to)
@@ -1130,38 +1132,73 @@ async function synthesize(data) {
   }
 }
 
-const TRIM_THRESHOLD = 0.0018 // -55 dBFS keeps breath and decay tails
+const TRIM_THRESHOLD = 0.0004 // about -68 dBFS; below any audible speech or decay
 const TARGET_RMS = 0.115 // about -18.8 dBFS, even loudness across sentences
 const MAX_GAIN = 2.5
-const LIMIT_KNEE = 0.7
-const LIMIT_CEILING = 0.841 // -1.5 dBFS
+const LIMIT_KNEE = 0.72
+const LIMIT_CEILING = 0.891 // -1 dBFS
+const EDGE_PAD_HEAD_MS = 40
+const EDGE_PAD_TAIL_MS = 50
+const DECAY_KEEP_MS = 50 // natural fade after the last speech window
+const EDGE_FADE_MS = 6
+const SPEECH_WINDOW_MS = 5
 
 // Peak normalisation made a sentence as loud as its loudest syllable, so quiet
 // passages jumped in volume and stressed syllables got squashed. Match loudness
 // by RMS instead, then round off the peaks with a soft limiter.
 function enhancePcm(input, rate, volume = 1) {
+  const frame = Math.max(1, Math.round((rate * SPEECH_WINDOW_MS) / 1000))
+  const windows = Math.floor(input.length / frame)
+  let first = -1
+  let last = -1
+  if (windows > 0) {
+    const rms = new Float32Array(windows)
+    let peak = 0
+    for (let index = 0; index < windows; index += 1) {
+      const offset = index * frame
+      let sum = 0
+      for (let i = 0; i < frame; i += 1) sum += input[offset + i] ** 2
+      // Window RMS, not peak: a single reverb spike in a quiet tail must not
+      // count as speech, and two neighbouring windows must agree.
+      const value = Math.sqrt(sum / frame)
+      rms[index] = value
+      if (value > peak) peak = value
+    }
+    // The model's noise floor sits near 0.0004, and its waveform is stochastic,
+    // so an absolute-only floor makes the trim end jitter by hundreds of ms.
+    // The low absolute floor keeps quiet utterances; the record-relative part
+    // keeps the boundary stable on loud ones.
+    const floor = Math.max(TRIM_THRESHOLD, peak * 0.02)
+    const loud = new Uint8Array(windows)
+    for (let index = 0; index < windows; index += 1) {
+      loud[index] = rms[index] >= floor ? 1 : 0
+    }
+    // Two neighbouring loud windows mark speech: a single stray sample in a
+    // pause must not extend the trim, and a quiet decay tail must not be cut.
+    for (let index = 0; index + 1 < windows; index += 1) {
+      if (!loud[index] || !loud[index + 1]) continue
+      if (first < 0) first = index
+      last = index
+    }
+  }
+
   let start = 0
   let end = input.length
-
-  while (start < input.length && Math.abs(input[start]) < TRIM_THRESHOLD) start += 1
-  while (end > start && Math.abs(input[end - 1]) < TRIM_THRESHOLD) end -= 1
-
+  if (first >= 0) {
+    start = first * frame
+    end = Math.min(input.length, (last + 2) * frame + Math.round(rate * DECAY_KEEP_MS / 1000))
+  }
   if (end - start < rate * 0.05) {
     start = 0
     end = input.length
-  } else {
-    const padding = Math.round(rate * 0.03)
-    start = Math.max(0, start - padding)
-    end = Math.min(input.length, end + padding)
   }
 
-  const trimmed = input.subarray(start, end)
   // Pauses inside the sentence must not drag loudness down, otherwise a
   // comma-heavy line is boosted and then flattened by the limiter.
   let sumSquares = 0
   let active = 0
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const value = trimmed[i]
+  for (let i = start; i < end; i += 1) {
+    const value = input[i]
     if (Math.abs(value) < TRIM_THRESHOLD) continue
     sumSquares += value * value
     active += 1
@@ -1169,26 +1206,31 @@ function enhancePcm(input, rate, volume = 1) {
 
   const rms = active > 0 ? Math.sqrt(sumSquares / active) : 0
   const gain = rms > 1e-4 ? Math.min(MAX_GAIN, TARGET_RMS / rms) : 1
-  const output = new Float32Array(trimmed.length)
-  // 12ms is long enough to hide the clip edge on phone speakers without
-  // audibly clipping the first consonant of a short sentence.
-  const fade = Math.min(Math.round(rate * 0.012), Math.floor(trimmed.length / 2))
+
+  const headPad = Math.round(rate * EDGE_PAD_HEAD_MS / 1000)
+  const tailPad = Math.round(rate * EDGE_PAD_TAIL_MS / 1000)
+  const speechLength = end - start
+  const output = new Float32Array(headPad + speechLength + tailPad)
   const kneeRange = LIMIT_CEILING - LIMIT_KNEE
 
-  for (let i = 0; i < trimmed.length; i += 1) {
-    let value = trimmed[i] * gain * volume
+  for (let i = 0; i < speechLength; i += 1) {
+    let value = input[start + i] * gain * volume
     const magnitude = Math.abs(value)
     if (magnitude > LIMIT_KNEE) {
       const limited =
         LIMIT_KNEE + kneeRange * Math.tanh((magnitude - LIMIT_KNEE) / kneeRange)
       value = value < 0 ? -limited : limited
     }
-    if (fade > 0) {
-      if (i < fade) value *= i / fade
-      const tail = trimmed.length - 1 - i
-      if (tail < fade) value *= tail / fade
-    }
-    output[i] = Math.max(-1, Math.min(1, value))
+    output[headPad + i] = Math.max(-1, Math.min(1, value))
+  }
+
+  // The pads are true digital zero, so the edge fades stay entirely inside
+  // them and never scale a speech sample.
+  const fade = Math.min(Math.round(rate * EDGE_FADE_MS / 1000), headPad, tailPad)
+  for (let i = 0; i < fade; i += 1) {
+    const envelope = i / fade
+    output[i] *= envelope
+    output[output.length - 1 - i] *= envelope
   }
 
   return output
