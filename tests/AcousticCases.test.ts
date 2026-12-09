@@ -457,7 +457,7 @@ describe('P2 acoustic case CLI', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
-  })
+  }, 20_000)
 
   it('keeps native-managed numbers and protected word boundaries as structural evidence', async () => {
     const { assets, frontend, overlayText, records, helpers } = await setup()

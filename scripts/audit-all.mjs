@@ -67,6 +67,14 @@ async function hasCandidates() {
 }
 
 async function main() {
+  // Bun's zh collation reorders generated assets ("false drift") and its
+  // data:-URL module loader rejects the transpiled frontend source, which reads
+  // as transient failures in 编译产物漂移 / P2 / Matcha 前端一致性 gates.
+  if (process.versions.bun) {
+    console.error('audit:all 必须用 Node 运行：Bun 的 zh 排序与 data: URL 加载会导致误报。')
+    process.exitCode = 2
+    return
+  }
   const options = parseArgs(process.argv.slice(2))
   const experimentId = process.env.SHANLAN_EXPERIMENT_ID
     || `qe-${new Date().toISOString().replace(/\D/g, '').slice(0, 14)}-${randomBytes(2).toString('hex')}`

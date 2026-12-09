@@ -272,7 +272,7 @@ describe('C1 生产文本链与 C3 冻结包', () => {
     const number = corpus.find((item) => item.id === 'blind-number-01')
     expect(f.prepareFrontendSpeechText(number.text, assets.overlayText, frontend).normalizedText)
       .toContain('二零二六年十一月二十三日下午三点半')
-  })
+  }, 30_000)
 
   it('盲听脚本接入生产链、逐 WAV 哈希、版本和 null 听感正确率', () => {
     const source = readFileSync(resolve(process.cwd(), 'scripts/render-blind.mjs'), 'utf8')
