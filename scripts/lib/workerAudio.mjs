@@ -29,7 +29,15 @@ const EXPORTS = [
   'SEAMLESS_UTTERANCE_RESET',
   'UTTERANCE_RESET_GAP_MS',
   'SEAMLESS_FADE_MS',
+  'SEAMLESS_TRIM_RATIO',
+  'SEAMLESS_TRIM_FLOOR',
+  'SEAMLESS_TRIM_MARGIN_MS',
   'TRIM_THRESHOLD',
+  'SILENCE_WINDOW_MS',
+  'ZERO_LEAD_MS',
+  'ZERO_TAIL_MS',
+  'TAIL_RETAIN_MS',
+  'FADE_MS',
   'TARGET_RMS',
   'MAX_GAIN',
   'LIMIT_KNEE',
@@ -71,68 +79,66 @@ export function loadWorkerAudio() {
 /**
  * Runs the exact enhancePcm arithmetic with instrumentation, and refuses to
  * report numbers unless the samples match the shipped worker bit for bit.
- *
- * Case A = a 30ms leading buffer was added, so the 12ms fade sits on silence.
- * Case B = no leading buffer (short input or speech starting at the sample),
- * so the fade applies directly to the effective speech edge.
+ * The worker's own constants are used, so DSP changes cannot silently drift
+ * away from the logged numbers.
  */
 export function traceEnhancePcm(input, rate, volume = 1, worker = loadWorkerAudio()) {
   const {
-    TRIM_THRESHOLD, TARGET_RMS, MAX_GAIN, LIMIT_KNEE, LIMIT_CEILING,
+    TRIM_THRESHOLD, SILENCE_WINDOW_MS, ZERO_LEAD_MS, ZERO_TAIL_MS,
+    TAIL_RETAIN_MS, FADE_MS, TARGET_RMS, MAX_GAIN, LIMIT_KNEE, LIMIT_CEILING,
   } = worker
 
-  let start = 0
-  let end = input.length
-  while (start < input.length && Math.abs(input[start]) < TRIM_THRESHOLD) start += 1
-  while (end > start && Math.abs(input[end - 1]) < TRIM_THRESHOLD) end -= 1
-  const detectedStart = start
-  const detectedEnd = end
-  const fallbackToFullInput = end - start < rate * 0.05
-
-  let addedLeadingBufferMs = 0
-  let addedTrailingBufferMs = 0
-  if (fallbackToFullInput) {
-    start = 0
-    end = input.length
-  } else {
-    const padding = Math.round(rate * 0.03)
-    const beforeStart = start
-    const beforeEnd = end
-    start = Math.max(0, start - padding)
-    end = Math.min(input.length, end + padding)
-    addedLeadingBufferMs = ((beforeStart - start) / rate) * 1000
-    addedTrailingBufferMs = ((end - beforeEnd) / rate) * 1000
+  const window = Math.max(1, Math.round((rate * SILENCE_WINDOW_MS) / 1000))
+  const activity = new Int32Array(input.length + 1)
+  for (let i = 0; i < input.length; i += 1) {
+    activity[i + 1] = activity[i] + (Math.abs(input[i]) >= TRIM_THRESHOLD ? 1 : 0)
   }
+  const hasSpeech = (from, to) =>
+    activity[Math.min(to, input.length)] - activity[Math.max(0, from)] > 0
 
-  const trimmed = input.subarray(start, end)
+  let start = 0
+  while (start < input.length && !hasSpeech(start, start + window)) start += 1
+  let end = input.length
+  while (end > start && !hasSpeech(Math.max(start, end - window), end)) end -= 1
+
+  const leading = Math.round((rate * ZERO_LEAD_MS) / 1000)
+  const trailing = Math.round((rate * ZERO_TAIL_MS) / 1000)
+  const retain = Math.round((rate * TAIL_RETAIN_MS) / 1000)
+  const coreEnd = Math.min(input.length, end + retain)
+  const core = input.subarray(start, coreEnd)
+  const output = new Float32Array(leading + core.length + trailing)
+  output.set(core, leading)
+
   let sumSquares = 0
   let active = 0
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const value = trimmed[i]
+  for (let i = 0; i < core.length; i += 1) {
+    const value = core[i]
     if (Math.abs(value) < TRIM_THRESHOLD) continue
     sumSquares += value * value
     active += 1
   }
   const rms = active > 0 ? Math.sqrt(sumSquares / active) : 0
   const gain = rms > 1e-4 ? Math.min(MAX_GAIN, TARGET_RMS / rms) : 1
-  const output = new Float32Array(trimmed.length)
-  const fade = Math.min(Math.round(rate * 0.012), Math.floor(trimmed.length / 2))
   const kneeRange = LIMIT_CEILING - LIMIT_KNEE
+  let limitedSamples = 0
 
-  for (let i = 0; i < trimmed.length; i += 1) {
-    let value = trimmed[i] * gain * volume
+  for (let i = 0; i < core.length; i += 1) {
+    let value = core[i] * gain * volume
     const magnitude = Math.abs(value)
     if (magnitude > LIMIT_KNEE) {
-      const limited =
+      limitedSamples += 1
+      const softened =
         LIMIT_KNEE + kneeRange * Math.tanh((magnitude - LIMIT_KNEE) / kneeRange)
-      value = value < 0 ? -limited : limited
+      value = value < 0 ? -softened : softened
     }
-    if (fade > 0) {
-      if (i < fade) value *= i / fade
-      const tail = trimmed.length - 1 - i
-      if (tail < fade) value *= tail / fade
-    }
-    output[i] = Math.max(-1, Math.min(1, value))
+    output[leading + i] = Math.max(-1, Math.min(1, value))
+  }
+
+  const fadeIn = Math.min(Math.round((rate * FADE_MS) / 1000), leading)
+  const fadeOut = Math.min(Math.round((rate * FADE_MS) / 1000), trailing)
+  for (let i = 0; i < fadeIn; i += 1) output[leading - fadeIn + i] *= i / fadeIn
+  for (let i = 0; i < fadeOut; i += 1) {
+    output[leading + core.length + i] *= 1 - i / fadeOut
   }
 
   const reference = worker.enhancePcm(input, rate, volume)
@@ -145,21 +151,31 @@ export function traceEnhancePcm(input, rate, volume = 1, worker = loadWorkerAudi
     }
   }
 
+  const speechStartOut = leading
+  const speechEndOut = leading + core.length
   const trace = {
-    case: addedLeadingBufferMs > 0 ? 'A (leading buffer)' : 'B (speech edge)',
-    fadeAppliesToSpeechEdge: addedLeadingBufferMs === 0,
-    fallbackToFullInput,
-    detectedStart,
-    detectedEnd,
-    removedLeadingSamples: detectedStart,
-    removedTrailingSamples: input.length - detectedEnd,
+    case: 'A (true zero padding)',
+    fadeAppliesToSpeechEdge: false,
+    fallbackToFullInput: false,
+    detectedStart: start,
+    detectedEnd: end,
+    removedLeadingSamples: start,
+    removedTrailingSamples: input.length - end,
     trimStart: start,
-    trimEnd: end,
-    addedLeadingBufferMs,
-    addedTrailingBufferMs,
-    fadeSamples: fade,
-    fadeMs: (fade / rate) * 1000,
+    trimEnd: coreEnd,
+    retainedTailSamples: coreEnd - end,
+    addedLeadingBufferMs: (leading / rate) * 1000,
+    addedTrailingBufferMs: (trailing / rate) * 1000,
+    zeroLeadSamples: leading,
+    zeroTailSamples: trailing,
+    fadeSamples: fadeIn,
+    fadeMs: (fadeIn / rate) * 1000,
+    fadeInEnd: speechStartOut,
+    fadeOutStart: speechEndOut,
+    speechStartOut,
+    speechEndOut,
     activeSamples: active,
+    limitedSamples,
     rms,
     gain,
     inputSamples: input.length,

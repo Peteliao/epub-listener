@@ -19,6 +19,13 @@ export const ALIGNMENT_DEFAULTS = Object.freeze({
   mediumMargin: 0.04,
 })
 
+// Mirrors the worker's conservative seam trim. Keep in sync with
+// public/workers/sherpa-tts.worker.js (Batch 1 DSP fix).
+const SEAMLESS_TRIM_RATIO = 0.004
+const SEAMLESS_TRIM_FLOOR = 0.0012
+const SEAMLESS_TRIM_MARGIN_MS = 30
+const SEAMLESS_FADE_MS = 8
+
 export function frameEnvelope(samples, sampleRate, frameMs = 10) {
   const frame = Math.max(1, Math.round((sampleRate * frameMs) / 1000))
   const count = Math.floor(samples.length / frame)
@@ -166,7 +173,7 @@ function trimForSeamlessJoin(samples, sampleRate) {
     if (value > peak) peak = value
   }
   if (!count || peak < 1e-6) return samples
-  const floor = peak * 0.02
+  const floor = Math.min(peak * SEAMLESS_TRIM_RATIO, SEAMLESS_TRIM_FLOOR)
   let first = -1
   let last = -1
   for (let index = 0; index < count; index += 1) {
@@ -175,14 +182,14 @@ function trimForSeamlessJoin(samples, sampleRate) {
     last = index
   }
   if (first < 0) return samples
-  const margin = Math.round(sampleRate * 0.02)
+  const margin = Math.round((sampleRate * SEAMLESS_TRIM_MARGIN_MS) / 1000)
   const from = Math.max(0, first * frame - margin)
   const to = Math.min(samples.length, (last + 1) * frame + margin)
   return samples.subarray(from, to)
 }
 
 /** Mirror of the worker's registered U+2061 seam: trim + 20ms equal-power crossfade. */
-export function joinSeamlessPcmParts(results, fadeMs = 20) {
+export function joinSeamlessPcmParts(results, fadeMs = SEAMLESS_FADE_MS) {
   if (!results.length) return new Float32Array(0)
   const sampleRate = results[0].sampleRate
   const prepared = results.map((item) => trimForSeamlessJoin(item.samples, sampleRate))

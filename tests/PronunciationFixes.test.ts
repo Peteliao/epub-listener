@@ -164,7 +164,7 @@ describe('worker 的语句重置', () => {
         { samples: new Float32Array(70).fill(-0.5), sampleRate: 1000 }],
       1000,
     )
-    expect(joined.samples).toHaveLength(150)
+    expect(joined.samples).toHaveLength(162) // 100 + 70 - 8ms fade @1kHz
     expect(joined.samples[0]).toBeCloseTo(0.25)
     expect(joined.samples.at(-1)).toBeCloseTo(-0.5)
     expect([...joined.samples].every(Number.isFinite)).toBe(true)
@@ -181,7 +181,7 @@ describe('worker 的语句重置', () => {
       true,
     )
     const joined = probe.joinSegmentedAudio(results, 1000, segments)
-    expect(joined.samples).toHaveLength(150)
+    expect(joined.samples).toHaveLength(162) // 100 + 70 - 8ms fade @1kHz
     expect(joined.samples.slice(80, 100).every((sample: number) => sample === 0)).toBe(false)
   })
 
@@ -207,7 +207,11 @@ describe('worker 的语句重置', () => {
     expect(calls[1]).toContain('谢地')
     expect(calls.every((text) => !text.includes(SEAMLESS_UTTERANCE_RESET))).toBe(true)
     const result = messages.find((message) => message.type === 'result')
-    expect(result.samples.byteLength / 4).toBe(2205 * 2 - Math.round(22050 * 0.02))
+    // 8ms seam crossfade, then 40ms + 50ms of true zero padding in enhancePcm.
+    expect(result.samples.byteLength / 4).toBe(
+      2205 * 2 - Math.round(22050 * 0.008)
+        + Math.round(22050 * 0.04) + Math.round(22050 * 0.05),
+    )
   })
 
   it('真实 synth 任务对含「地盘」的句子调用两次合成，普通句子仍只调用一次', async () => {
@@ -235,7 +239,10 @@ describe('worker 的语句重置', () => {
     expect(calls[1]).toContain('地盘')
     const resetResult = messages.find((message) => message.type === 'result')
     expect(resetResult).toBeTruthy()
-    expect(resetResult.samples.byteLength / 4).toBe(2205 * 2 + Math.round(22050 * 0.12))
+    expect(resetResult.samples.byteLength / 4).toBe(
+      2205 * 2 + Math.round(22050 * 0.12)
+        + Math.round(22050 * 0.04) + Math.round(22050 * 0.05),
+    )
 
     calls.length = 0
     await probe.synthesize(job('plain', preparePronunciationText('一些会占便宜的有钱人；')))

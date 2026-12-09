@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest'
 
 const source = readFileSync(new URL('../public/workers/sherpa-tts.worker.js', import.meta.url), 'utf8')
 const encoder = new TextEncoder()
+// enhancePcm now prepends 40ms and appends 50ms of true zero samples.
+const TRUE_PADS = Math.round(22050 * 0.04) + Math.round(22050 * 0.05)
 const BASE_LEXICON = `# Static longest-match fixture
 你 ni3
 好 hao3
@@ -536,7 +538,7 @@ describe('Sherpa worker Matcha frontend', () => {
       ['你好', undefined],
       ['重庆', undefined],
     ])
-    expect(new Float32Array(result(worker, 'native-parts').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2)
+    expect(new Float32Array(result(worker, 'native-parts').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2 + TRUE_PADS)
   })
 
   it('sends the application G2P as empty text plus a complete token sequence', async () => {
@@ -578,7 +580,7 @@ describe('Sherpa worker Matcha frontend', () => {
       frontend: 'matcha-g2p-v1',
       tokenCount: 4,
     })
-    expect(new Float32Array(result(worker, 'g2p-parts').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2)
+    expect(new Float32Array(result(worker, 'g2p-parts').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2 + TRUE_PADS)
   })
 
   it('pre-converts U+2061 parts and crossfades instead of adding the 120ms gap', async () => {
@@ -594,7 +596,8 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(result(worker, 'g2p-seam')).toMatchObject({
       frontend: 'matcha-g2p-v1', tokenCount: 5,
     })
-    expect(new Float32Array(result(worker, 'g2p-seam').samples as ArrayBuffer)).toHaveLength(3)
+    // 8ms fade is clamped to 1 sample by the two-sample mock clips.
+    expect(new Float32Array(result(worker, 'g2p-seam').samples as ArrayBuffer)).toHaveLength(3 + TRUE_PADS)
   })
 
   it('keeps punctuation-only reset parts as zero-sample PCM with the 120ms join', async () => {
@@ -608,7 +611,11 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(result(worker, 'empty-reset-part')).toMatchObject({
       frontend: 'matcha-g2p-v1', tokenCount: 2,
     })
-    expect(new Float32Array(result(worker, 'empty-reset-part').samples as ArrayBuffer)).toHaveLength(2646 + 2)
+    // The 15ms silence window trims dead air before the two speech samples,
+    // then the true zero pads are added.
+    expect(new Float32Array(result(worker, 'empty-reset-part').samples as ArrayBuffer)).toHaveLength(
+      2 + Math.round(22050 * 0.015) - 1 + TRUE_PADS,
+    )
   })
 
   it.each([undefined, 'matcha-g2p-v1'])(
@@ -628,7 +635,7 @@ describe('Sherpa worker Matcha frontend', () => {
         frontend: 'native-fallback',
         tokenCount: null,
       })
-      expect(new Float32Array(result(worker, 'fallback').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2)
+      expect(new Float32Array(result(worker, 'fallback').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2 + TRUE_PADS)
     },
   )
 
