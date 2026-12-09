@@ -501,9 +501,10 @@ function sinkLabel(sink: MediaSinkDiagnostics): string {
   const mode = sink.mode === 'media' ? '媒体元素' : 'WebAudio 备用'
   const state = SINK_STATES[sink.state] ?? sink.state
   const recoveries = sink.recoveries > 0 ? ` · 自愈 ${sink.recoveries}` : ''
-  return sink.lastError
-    ? `${mode} · ${state}${recoveries} · ${sink.lastError}`
-    : `${mode} · ${state}${recoveries}`
+  const stalls = sink.stalls > 0 ? ` · 中断 ${sink.stalls}` : ''
+  const stale = sink.staleEvents > 0 ? ` · 旧事件 ${sink.staleEvents}` : ''
+  const base = `${mode} · ${state}${recoveries}${stalls}${stale}`
+  return sink.lastError ? `${base} · ${sink.lastError}` : base
 }
 
 function engineLabel(engine: ReaderSettings['engine'] | null): string {

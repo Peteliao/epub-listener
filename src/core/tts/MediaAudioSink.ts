@@ -7,11 +7,26 @@ export interface MediaSinkHandlers {
   onStart?: () => void
   onEnd?: () => void
   onError?: (message: string) => void
+  /**
+   * The element stopped advancing without an ended or error event — iOS
+   * suspends background playback that way. The session stays alive so the
+   * caller can resume() it or restart the sentence.
+   */
+  onInterrupt?: () => void
+  /** Media position of the active clip, used to track sentences in a batch. */
+  onProgress?: (seconds: number) => void
 }
 
 export interface MediaPlaybackOptions {
   /** Playback speed with pitch preservation; 1 keeps the clip untouched. */
   rate?: number
+}
+
+export interface MediaSinkPosition {
+  state: AudioSinkState
+  paused: boolean
+  currentTime: number
+  duration: number
 }
 
 export interface MediaSinkDiagnostics {
@@ -22,9 +37,30 @@ export interface MediaSinkDiagnostics {
   recoveries: number
   /** Sample rate used for generated silence clips. */
   silenceRate: number
+  /** Terminal events that belonged to a resource the element had moved off. */
+  staleEvents: number
+  /** Sessions that stopped advancing or were paused by the system. */
+  stalls: number
+  interrupted: boolean
 }
 
 type PlaybackKind = 'speech' | 'gap' | 'keepalive'
+
+interface PlaybackSession {
+  id: number
+  kind: PlaybackKind
+  /** The exact src the element was pointed at for this session. */
+  url: string
+  handlers: MediaSinkHandlers | null
+  settled: boolean
+  started: boolean
+  interrupted: boolean
+  interrupts: number
+  lastTime: number
+  lastAdvanceAt: number
+  startRetries: number
+  stallRetries: number
+}
 
 // Silent clips used to use a fixed 8kHz rate while speech is 22.05/24kHz,
 // forcing a decoder reconfiguration on every sentence boundary. Keep the
@@ -34,29 +70,55 @@ const LOOP_SILENCE_MS = 1000
 const CLIP_URL_LIMIT = 8
 const GAP_URL_LIMIT = 24
 const START_PROBE_MS = 500
+const PROGRESS_PROBE_MS = 1000
+const STALL_MS = 3000
+// Keep the previous clip's url alive: a delayed decoder or event may still
+// reference it, and revoking too early makes WebKit fail the load in the
+// background.
+const LIVE_URL_LIMIT = 3
+const END_TOLERANCE_SEC = 0.05
+/** Interruptions reported per clip before the caller has to restart it. */
+const MAX_INTERRUPTS = 3
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { name?: string }).name === 'AbortError'
+  )
+}
 
 /**
  * Plays synthesized speech through a hidden <audio> element. iOS keeps an
  * in-DOM playing element alive after the screen locks, while WebAudio and
  * timers are suspended or throttled, so this is the channel that carries the
  * reading chain in the background.
+ *
+ * The element is reused for every clip, so its events cannot be trusted to
+ * belong to the clip that is currently loaded: a queued `ended` from the
+ * previous sentence can arrive after the next src is already playing. Every
+ * playback therefore owns a session, and terminal events are accepted only
+ * when the element itself confirms that the session's resource finished or
+ * failed.
  */
 export class MediaAudioSink {
   private element: HTMLAudioElement | null = null
   private mode: AudioSinkMode = 'media'
   private state: AudioSinkState = 'idle'
-  private kind: PlaybackKind | null = null
-  private token = 0
-  private handlers: MediaSinkHandlers | null = null
+  private session: PlaybackSession | null = null
+  private sessionSequence = 0
   private loopUrl: string | null = null
   private loopRate = 0
   private silenceRate = DEFAULT_SILENCE_RATE
   private readonly staleLoopUrls: string[] = []
   private readonly gapUrls = new Map<string, string>()
   private readonly clipUrls = new Map<AudioBuffer, string>()
+  private readonly liveUrls: string[] = []
   private lastError: string | null = null
-  private startWatchdog: number | null = null
+  private probeTimer: number | null = null
   private recoveries = 0
+  private staleEvents = 0
+  private stalls = 0
 
   get diagnostics(): MediaSinkDiagnostics {
     return {
@@ -66,6 +128,20 @@ export class MediaAudioSink {
       clips: this.clipUrls.size,
       recoveries: this.recoveries,
       silenceRate: this.silenceRate,
+      staleEvents: this.staleEvents,
+      stalls: this.stalls,
+      interrupted: this.session?.interrupted ?? false,
+    }
+  }
+
+  get position(): MediaSinkPosition {
+    const element = this.element
+    return {
+      state: this.state,
+      paused: element ? element.paused : true,
+      currentTime: element ? element.currentTime : 0,
+      duration:
+        element && Number.isFinite(element.duration) ? element.duration : 0,
     }
   }
 
@@ -87,12 +163,9 @@ export class MediaAudioSink {
    * clip in over the running loop is the same path synthesized sentences use.
    */
   prepareSpeech(): void {
-    if (this.kind === 'speech' || this.kind === 'gap') {
-      this.stop()
-      return
-    }
-    this.token += 1
-    this.handlers = null
+    const session = this.session
+    if (!session) return
+    if (session.kind === 'speech' || session.kind === 'gap') this.stop()
   }
 
   playBuffer(
@@ -103,30 +176,28 @@ export class MediaAudioSink {
     const element = this.ensureElement()
     if (!element || this.mode !== 'media') return false
 
-    const token = ++this.token
-    this.handlers = handlers
-    this.kind = 'speech'
+    let url: string
+    try {
+      url = this.clipUrl(buffer)
+    } catch (error) {
+      this.markFallback(error)
+      handlers.onError?.('媒体播放通道出错，已切换到备用通道。')
+      return true
+    }
+    this.silenceRate = buffer.sampleRate || this.silenceRate
+
+    const session = this.begin('speech', url, handlers)
     this.state = 'playing'
 
     try {
-      const url = this.clipUrl(buffer)
-      this.silenceRate = buffer.sampleRate || this.silenceRate
       element.loop = false
       this.applyRate(element, options?.rate)
       element.src = url
-      const played = element.play()
-      if (played && typeof played.catch === 'function') {
-        played.catch((error: unknown) => this.fail(token, error))
-      }
+      this.play(session, element)
       handlers.onStart?.()
-      this.armStartWatchdog(token, element, url)
+      this.armProbe(session, element)
     } catch (error) {
-      this.markFallback(error)
-      this.handlers = null
-      this.kind = null
-      this.state = 'idle'
-      handlers.onError?.('媒体播放通道出错，已切换到备用通道。')
-      return true
+      this.fail(session, error)
     }
 
     return true
@@ -137,25 +208,25 @@ export class MediaAudioSink {
     if (!element || this.mode !== 'media') return false
     if (!Number.isFinite(ms) || ms <= 0) return false
 
-    this.clearStartWatchdog()
-    const token = ++this.token
-    this.handlers = { onEnd }
-    this.kind = 'gap'
+    let url: string
+    try {
+      url = this.gapUrl(ms)
+    } catch (error) {
+      this.markFallback(error)
+      return false
+    }
+
+    const session = this.begin('gap', url, { onEnd })
     this.state = 'gap'
 
     try {
       element.loop = false
       this.applyRate(element, 1)
-      element.src = this.gapUrl(ms)
-      const played = element.play()
-      if (played && typeof played.catch === 'function') {
-        played.catch((error: unknown) => this.fail(token, error))
-      }
+      element.src = url
+      this.play(session, element)
+      this.armProbe(session, element)
     } catch (error) {
-      this.markFallback(error)
-      this.handlers = null
-      this.kind = null
-      this.state = 'idle'
+      this.fail(session, error)
       return false
     }
     return true
@@ -168,14 +239,8 @@ export class MediaAudioSink {
   startKeepAlive(): void {
     const element = this.ensureElement()
     if (!element || this.mode !== 'media') return
-    if (this.kind === 'speech' || this.kind === 'gap') return
+    if (this.session && this.session.kind !== 'keepalive') return
     if (this.state === 'keepalive' && !element.paused) return
-
-    this.clearStartWatchdog()
-    const token = ++this.token
-    this.handlers = null
-    this.kind = 'keepalive'
-    this.state = 'keepalive'
 
     try {
       if (!this.loopUrl || this.loopRate !== this.silenceRate) {
@@ -183,31 +248,88 @@ export class MediaAudioSink {
         this.loopUrl = this.silenceUrl(LOOP_SILENCE_MS)
         this.loopRate = this.silenceRate
       }
-      element.loop = true
-      this.applyRate(element, 1)
-      if (element.src !== this.loopUrl) element.src = this.loopUrl
-      const played = element.play()
-      if (played && typeof played.catch === 'function') {
-        played.catch((error: unknown) => this.fail(token, error))
-      }
     } catch (error) {
       this.markFallback(error)
-      this.kind = null
-      this.state = 'idle'
+      return
+    }
+
+    const url = this.loopUrl
+    const session = this.begin('keepalive', url, null)
+    this.state = 'keepalive'
+
+    try {
+      element.loop = true
+      this.applyRate(element, 1)
+      if (element.getAttribute('src') !== url) element.src = url
+      this.play(session, element)
+      this.armProbe(session, element)
+    } catch (error) {
+      this.fail(session, error)
     }
   }
 
   stop(): void {
-    this.token += 1
-    this.handlers = null
-    this.kind = null
+    const session = this.session
+    if (session) session.settled = true
+    this.session = null
     this.state = 'idle'
-    this.clearStartWatchdog()
+    this.clearProbe()
     this.pauseElement()
   }
 
   stopGap(): void {
-    if (this.kind === 'gap') this.stop()
+    if (this.session?.kind === 'gap') this.stop()
+  }
+
+  /**
+   * Revives a session the system suspended or that stopped advancing. Returns
+   * false when there is nothing to resume or the element refuses to play, in
+   * which case the caller has to restart the sentence.
+   */
+  resume(): boolean {
+    const session = this.session
+    const element = this.element
+    if (!session || session.settled || !element) return false
+    if (element.getAttribute('src') !== session.url) return false
+    if (this.hasFinished(element, session)) {
+      this.finish(session)
+      return false
+    }
+    if (session.interrupts >= MAX_INTERRUPTS) return false
+    if (!element.paused && !session.interrupted) return true
+
+    session.interrupted = false
+    session.lastAdvanceAt = Date.now()
+    session.lastTime = element.currentTime
+    try {
+      this.play(session, element, true)
+    } catch {
+      this.reportInterrupt(session)
+      return false
+    }
+    this.armProbe(session, element)
+    return true
+  }
+
+  /** Jumps inside the active clip; used for next/previous inside a batch. */
+  seek(seconds: number): boolean {
+    const session = this.session
+    const element = this.element
+    if (!session || session.settled || !element) return false
+    if (element.getAttribute('src') !== session.url) return false
+    if (!Number.isFinite(seconds) || seconds < 0) return false
+
+    const duration = Number.isFinite(element.duration) ? element.duration : 0
+    const target = duration > 0 ? Math.min(seconds, duration) : seconds
+    try {
+      element.currentTime = target
+    } catch {
+      return false
+    }
+    session.lastTime = target
+    session.lastAdvanceAt = Date.now()
+    session.handlers?.onProgress?.(target)
+    return true
   }
 
   /** Pre-encodes a synthesized clip so the next sentence starts without a wait. */
@@ -222,7 +344,7 @@ export class MediaAudioSink {
 
   clearClips(): void {
     for (const url of this.clipUrls.values()) {
-      if (url !== this.element?.src) URL.revokeObjectURL(url)
+      if (!this.isLive(url)) URL.revokeObjectURL(url)
     }
     this.clipUrls.clear()
   }
@@ -250,6 +372,7 @@ export class MediaAudioSink {
     }
     for (const url of this.staleLoopUrls) URL.revokeObjectURL(url)
     this.staleLoopUrls.length = 0
+    this.liveUrls.length = 0
     this.loopRate = 0
     this.silenceRate = DEFAULT_SILENCE_RATE
   }
@@ -274,6 +397,8 @@ export class MediaAudioSink {
         'position:fixed;left:-2px;bottom:-2px;width:1px;height:1px;pointer-events:none;'
       element.addEventListener('ended', this.handleEnded)
       element.addEventListener('error', this.handleError)
+      element.addEventListener('pause', this.handlePause)
+      element.addEventListener('timeupdate', this.handleTimeUpdate)
       document.body.appendChild(element)
       this.element = element
       return element
@@ -283,42 +408,173 @@ export class MediaAudioSink {
     }
   }
 
+  private begin(
+    kind: PlaybackKind,
+    url: string,
+    handlers: MediaSinkHandlers | null,
+  ): PlaybackSession {
+    const previous = this.session
+    if (previous) previous.settled = true
+    this.clearProbe()
+
+    const session: PlaybackSession = {
+      id: ++this.sessionSequence,
+      kind,
+      url,
+      handlers,
+      settled: false,
+      started: false,
+      interrupted: false,
+      interrupts: 0,
+      lastTime: 0,
+      lastAdvanceAt: Date.now(),
+      startRetries: 0,
+      stallRetries: 0,
+    }
+    this.session = session
+    this.rememberUrl(url)
+    return session
+  }
+
+  private play(
+    session: PlaybackSession,
+    element: HTMLAudioElement,
+    keepPosition = false,
+  ): void {
+    const played = element.play()
+    if (played && typeof played.catch === 'function') {
+      played.catch((error: unknown) => {
+        // AbortError only means a newer src or load() superseded this request,
+        // which the session that owns the element now already accounts for.
+        if (isAbortError(error)) return
+        if (keepPosition) this.reportInterrupt(session)
+        else this.fail(session, error)
+      })
+    }
+  }
+
+  /**
+   * The element only ever holds one resource, so its own state — not the event
+   * object — tells whether a terminal event belongs to the session.
+   */
+  private hasFinished(
+    element: HTMLAudioElement,
+    session: PlaybackSession,
+  ): boolean {
+    // A looping clip reaches its duration on every pass without ending.
+    if (session.kind === 'keepalive') return false
+    if (element.getAttribute('src') !== session.url) return false
+    if (element.ended) return true
+    const duration = element.duration
+    return (
+      Number.isFinite(duration) &&
+      duration > 0 &&
+      element.currentTime >= duration - END_TOLERANCE_SEC
+    )
+  }
+
   private readonly handleEnded = (): void => {
-    this.clearStartWatchdog()
-    const handlers = this.handlers
-    const kind = this.kind
-    this.handlers = null
-    this.kind = null
-    this.state = 'idle'
-    if (kind === 'speech' || kind === 'gap') handlers?.onEnd?.()
+    const session = this.session
+    const element = this.element
+    if (!session || session.settled || !element) return
+    if (!this.hasFinished(element, session)) {
+      // A queued `ended` from the resource the element was moved off.
+      this.staleEvents += 1
+      return
+    }
+    this.finish(session)
   }
 
   private readonly handleError = (): void => {
-    if (this.kind === null) return
-    const code = this.element?.error?.code
+    const session = this.session
+    const element = this.element
+    if (!session || session.settled || !element) return
+    if (element.getAttribute('src') !== session.url || !element.error) {
+      this.staleEvents += 1
+      return
+    }
+    const code = element.error.code
     this.fail(
-      this.token,
+      session,
       new Error(code ? `媒体音频加载失败（${code}）` : '媒体音频加载失败'),
     )
   }
 
-  private fail(token: number, error: unknown): void {
-    if (token !== this.token) return
+  private readonly handlePause = (): void => {
+    const session = this.session
+    const element = this.element
+    if (!session || session.settled || !element) return
+    if (element.getAttribute('src') !== session.url) return
+    if (this.hasFinished(element, session)) return
+    // Only a clip that actually played can be interrupted: before that the
+    // probe owns the session, and a queued pause from an earlier stop() must
+    // not be read as the system suspending this clip.
+    if (!session.started) return
+    this.reportInterrupt(session)
+  }
 
-    this.clearStartWatchdog()
-    const handlers = this.handlers
-    const kind = this.kind
-    this.markFallback(error)
-    this.handlers = null
-    this.kind = null
+  private readonly handleTimeUpdate = (): void => {
+    const session = this.session
+    const element = this.element
+    if (!session || session.settled || !element) return
+    if (element.getAttribute('src') !== session.url) return
+    // currentTime always describes the resource loaded right now, so a late
+    // timeupdate cannot report a foreign position.
+    session.started = true
+    session.lastTime = element.currentTime
+    session.lastAdvanceAt = Date.now()
+    session.handlers?.onProgress?.(element.currentTime)
+  }
+
+  private finish(session: PlaybackSession): void {
+    if (session.settled) return
+    session.settled = true
+    this.clearProbe()
+    if (this.session === session) {
+      this.session = null
+      this.state = 'idle'
+    }
+    if (session.kind === 'speech' || session.kind === 'gap') {
+      session.handlers?.onEnd?.()
+    }
+  }
+
+  private fail(session: PlaybackSession, error: unknown): void {
+    if (session.settled || this.session !== session) return
+
+    this.clearProbe()
+    session.settled = true
+    this.session = null
     this.state = 'idle'
+    this.markFallback(error)
     this.pauseElement()
 
     // A failed gap must not stall the chain; continue as if it finished.
-    if (kind === 'gap') handlers?.onEnd?.()
-    else if (kind === 'speech') {
-      handlers?.onError?.('媒体播放通道出错，已切换到备用通道。')
+    if (session.kind === 'gap') session.handlers?.onEnd?.()
+    else if (session.kind === 'speech') {
+      session.handlers?.onError?.('媒体播放通道出错，已切换到备用通道。')
     }
+  }
+
+  private reportInterrupt(session: PlaybackSession): void {
+    if (session.settled) return
+    // A pause that never finished must not hold the chain: the sentence gap is
+    // already accounted for by the next clip.
+    if (session.kind === 'gap') {
+      this.finish(session)
+      return
+    }
+
+    session.interrupts += 1
+    if (!session.interrupted) {
+      session.interrupted = true
+      this.stalls += 1
+    }
+    this.clearProbe()
+    // Past the limit the caller has to rebuild the sentence instead of
+    // retrying a media element that keeps refusing to play.
+    if (session.interrupts > MAX_INTERRUPTS) return
+    session.handlers?.onInterrupt?.()
   }
 
   private markFallback(error: unknown): void {
@@ -333,50 +589,82 @@ export class MediaAudioSink {
    * iOS occasionally drops the play() issued right after a tap-resume: the
    * clip never starts and no event fires. A pause + reload + play cycle
    * revives it — the same thing a second tap on play does — so retry once
-   * before handing the clip to the WebAudio fallback.
+   * before handing the clip to the WebAudio fallback. The same probe keeps
+   * watching afterwards, because a clip that started can still freeze midway
+   * when the screen locks.
    */
-  private armStartWatchdog(
-    token: number,
-    element: HTMLAudioElement,
-    url: string,
-  ): void {
-    this.clearStartWatchdog()
-    let retried = false
+  private armProbe(session: PlaybackSession, element: HTMLAudioElement): void {
+    this.clearProbe()
 
-    const check = (): void => {
-      this.startWatchdog = null
-      if (token !== this.token || this.kind !== 'speech') return
-      if (!element.paused && element.currentTime > 0) return
+    const tick = (): void => {
+      this.probeTimer = null
+      if (this.session !== session || session.settled) return
 
-      if (retried) {
-        this.fail(token, new Error('媒体音频未能启动。'))
+      const now = Date.now()
+      const time = element.currentTime
+      if (!element.paused && time > 0) session.started = true
+
+      if (this.hasFinished(element, session)) {
+        // The ended event never made it back to JavaScript.
+        this.finish(session)
         return
       }
-      retried = true
-      this.recoveries += 1
 
-      try {
-        element.pause()
-        element.src = url
-        element.load()
-        const played = element.play()
-        if (played && typeof played.catch === 'function') {
-          played.catch((error: unknown) => this.fail(token, error))
+      if (!session.started) {
+        if (session.startRetries >= 1) {
+          this.fail(session, new Error('媒体音频未能启动。'))
+          return
         }
-      } catch (error) {
-        this.fail(token, error)
+        session.startRetries += 1
+        this.recoveries += 1
+        try {
+          this.pauseElement()
+          element.src = session.url
+          element.load()
+          this.play(session, element)
+        } catch (error) {
+          this.fail(session, error)
+          return
+        }
+        this.probeTimer = window.setTimeout(tick, START_PROBE_MS)
         return
       }
-      this.startWatchdog = window.setTimeout(check, START_PROBE_MS)
+
+      if (time !== session.lastTime) {
+        session.lastTime = time
+        session.lastAdvanceAt = now
+        session.handlers?.onProgress?.(time)
+      }
+
+      if (element.paused || now - session.lastAdvanceAt >= STALL_MS) {
+        if (session.stallRetries < 1) {
+          session.stallRetries += 1
+          this.recoveries += 1
+          session.lastAdvanceAt = now
+          try {
+            // Keep the position: reloading the src would replay the sentence.
+            this.play(session, element, true)
+          } catch {
+            this.reportInterrupt(session)
+            return
+          }
+          this.probeTimer = window.setTimeout(tick, PROGRESS_PROBE_MS)
+          return
+        }
+        this.reportInterrupt(session)
+        return
+      }
+
+      this.probeTimer = window.setTimeout(tick, PROGRESS_PROBE_MS)
     }
 
-    this.startWatchdog = window.setTimeout(check, START_PROBE_MS)
+    this.probeTimer = window.setTimeout(tick, START_PROBE_MS)
   }
 
-  private clearStartWatchdog(): void {
-    if (this.startWatchdog === null) return
-    window.clearTimeout(this.startWatchdog)
-    this.startWatchdog = null
+  private clearProbe(): void {
+    if (this.probeTimer === null) return
+    window.clearTimeout(this.probeTimer)
+    this.probeTimer = null
   }
 
   private applyRate(element: HTMLAudioElement, rate: number | undefined): void {
@@ -401,6 +689,17 @@ export class MediaAudioSink {
     }
   }
 
+  private rememberUrl(url: string): void {
+    const index = this.liveUrls.indexOf(url)
+    if (index >= 0) this.liveUrls.splice(index, 1)
+    this.liveUrls.push(url)
+    while (this.liveUrls.length > LIVE_URL_LIMIT) this.liveUrls.shift()
+  }
+
+  private isLive(url: string): boolean {
+    return url === this.session?.url || this.liveUrls.includes(url)
+  }
+
   private clipUrl(buffer: AudioBuffer): string {
     const existing = this.clipUrls.get(buffer)
     if (existing) {
@@ -418,7 +717,7 @@ export class MediaAudioSink {
       if (oldest === undefined) break
       const stale = this.clipUrls.get(oldest)!
       this.clipUrls.delete(oldest)
-      if (stale !== this.element?.src) URL.revokeObjectURL(stale)
+      if (!this.isLive(stale)) URL.revokeObjectURL(stale)
     }
     return url
   }
@@ -442,7 +741,7 @@ export class MediaAudioSink {
       if (oldest === undefined) break
       const stale = this.gapUrls.get(oldest)!
       this.gapUrls.delete(oldest)
-      if (stale !== this.element?.src) URL.revokeObjectURL(stale)
+      if (!this.isLive(stale)) URL.revokeObjectURL(stale)
     }
     return url
   }

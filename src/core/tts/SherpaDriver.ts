@@ -2,7 +2,13 @@ import type { AiEngine, AiPackLang, AiRuntimeConfig } from './AiModel'
 import {
   MediaAudioSink,
   type MediaSinkDiagnostics,
+  type MediaSinkPosition,
 } from './MediaAudioSink'
+import {
+  buildAudioBatch,
+  type AudioBatch,
+  type BatchClip,
+} from './AudioBatch'
 import {
   overlayProtectedWords,
   preparePronunciationText,
@@ -30,6 +36,10 @@ export interface SherpaSpeakHandlers {
   onStart?: () => void
   onEnd?: () => void
   onError?: (message: string) => void
+  /** Media position of the active clip, in seconds. */
+  onProgress?: (seconds: number) => void
+  /** iOS suspended or paused the element without ending the clip. */
+  onInterrupt?: () => void
 }
 
 export interface SherpaReadyInfo {
@@ -315,6 +325,10 @@ export class SherpaDriver {
     return this.sink.diagnostics
   }
 
+  get position(): MediaSinkPosition {
+    return this.sink.position
+  }
+
   get stats(): SherpaStats | null {
     return this.statsFor('zh')
   }
@@ -363,6 +377,75 @@ export class SherpaDriver {
     }
     this.prefetchPlan = plan
     this.prefetchAll(plan)
+  }
+
+  /** True when the clip for these options is already synthesized. */
+  hasClip(options: SherpaSynthesisOptions): boolean {
+    try {
+      const request = this.synthesisRequest(options)
+      return this.slots[request.lang].cache.has(request.key)
+    } catch {
+      return false
+    }
+  }
+
+  /** Synthesizes (or reuses) one clip without playing it. */
+  requestClip(options: SherpaSynthesisOptions): Promise<AudioBuffer> {
+    try {
+      return this.requestBuffer(this.synthesisRequest(options))
+    } catch (error) {
+      return Promise.reject(
+        error instanceof Error ? error : new Error('朗读参数无效。'),
+      )
+    }
+  }
+
+  /**
+   * Plays one clip that already contains several sentences. Keeping the whole
+   * run in a single media resource is what survives a locked screen: no src
+   * swap and no JavaScript callback has to happen between sentences.
+   */
+  playBatch(
+    buffer: AudioBuffer,
+    handlers: SherpaSpeakHandlers,
+    playbackRate: number,
+  ): void {
+    this.generation += 1
+    const generation = this.generation
+    this.activeLang = null
+    this.stopSource()
+    this.sink.prepareSpeech()
+    this.playThroughSink(buffer, generation, handlers, playbackRate)
+  }
+
+  /**
+   * Merges clips into one media resource. The pauses are stretched by the
+   * element's playback rate so they keep the length the listener set.
+   */
+  buildBatch(
+    clips: BatchClip[],
+    lang: AiPackLang,
+    rate: number,
+  ): AudioBatch & { playbackRate: number } {
+    const context = this.context
+    if (!context) throw new Error('音频上下文不可用。')
+    const playbackRate = this.slots[lang].engine === 'hojo' ? rate : 1
+    const batch = buildAudioBatch(
+      clips,
+      (length, sampleRate) => context.createBuffer(1, length, sampleRate),
+      playbackRate,
+    )
+    return { ...batch, playbackRate }
+  }
+
+  /** Revives a clip the system suspended; false means restart the sentence. */
+  resume(): boolean {
+    return this.sink.resume()
+  }
+
+  /** Jumps inside the active clip, used for next/previous inside a batch. */
+  seek(seconds: number): boolean {
+    return this.sink.seek(seconds)
   }
 
   /** Holds the background audio session while the next chapter renders. */
@@ -757,6 +840,15 @@ export class SherpaDriver {
     engine: AiEngine,
   ): void {
     const playbackRate = engine === 'hojo' ? rate : 1
+    this.playThroughSink(buffer, generation, handlers, playbackRate)
+  }
+
+  private playThroughSink(
+    buffer: AudioBuffer,
+    generation: number,
+    handlers: SherpaSpeakHandlers,
+    playbackRate: number,
+  ): void {
     const started = this.sink.playBuffer(
       buffer,
       {
@@ -771,6 +863,14 @@ export class SherpaDriver {
         onError: () => {
           if (generation !== this.generation) return
           this.playViaWebAudio(buffer, generation, handlers, playbackRate)
+        },
+        onProgress: (seconds) => {
+          if (generation !== this.generation) return
+          handlers.onProgress?.(seconds)
+        },
+        onInterrupt: () => {
+          if (generation !== this.generation) return
+          handlers.onInterrupt?.()
         },
       },
       { rate: playbackRate },
