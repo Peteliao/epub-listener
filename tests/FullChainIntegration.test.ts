@@ -252,3 +252,51 @@ describe('完整原句穿透 Highlighter → Worker', () => {
     }, 30000)
   }
 })
+
+describe('短问句家族 ID-7 边界 token', () => {
+  const worker = loadWorker()
+  const frontend = buildFrontend(worker)
+
+  it('三句完整原句在强问号前注入恰好一个 "#7', () => {
+    const cases: Array<[string, string[]]> = [
+      [
+        '“怎么了？”\u2062草薙问岸谷。',
+        ['zen3', 'me', 'le', '"', '?', 'cao3', 'ti4', 'wen4', 'an4', 'gu3', '.'],
+      ],
+      [
+        '“什么？”\u2062他问道。',
+        ['shen2', 'me', '"', '?', 'ta1', 'wen4', 'dao4', '.'],
+      ],
+      [
+        '“为什么？”\u2062草薙问。',
+        ['wei4', 'shen2', 'me', '"', '?', 'cao3', 'ti4', 'wen4', '.'],
+      ],
+    ]
+    for (const [text, expected] of cases) {
+      expect(tokenize(worker, frontend, text)).toEqual(expected)
+    }
+  })
+
+  it('句中用法与双语气词不误插 "#7', () => {
+    expect(tokenize(worker, frontend, '“怎么回事？”他说。')).toEqual([
+      'zen3', 'me', 'hui2', 'shi4', '?', 'ta1', 'shuo1', '.',
+    ])
+    expect(tokenize(worker, frontend, '为什么不说话？')).toEqual([
+      'wei4', 'shen2', 'me', 'bu4', 'shuo1', 'hua4', '?',
+    ])
+    expect(tokenize(worker, frontend, '“怎么了呢？”他问。')).toEqual([
+      'zen3', 'me', 'le', 'ne', '?', 'ta1', 'wen4', '.',
+    ])
+  })
+
+  it('词条已带 "#7 时不重复注入', () => {
+    const previous = frontend.entries.get('怎么了')
+    frontend.entries.set('怎么了', ['zen3', 'me', 'le', '"'])
+    try {
+      expect(tokenize(worker, frontend, '怎么了？')).toEqual(['zen3', 'me', 'le', '"', '?'])
+    } finally {
+      if (previous === undefined) frontend.entries.delete('怎么了')
+      else frontend.entries.set('怎么了', previous)
+    }
+  })
+})

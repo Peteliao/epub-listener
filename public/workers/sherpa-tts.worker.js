@@ -81,6 +81,12 @@ const MATCHA_PUNCTUATION = {
   '。': '.', '.': '.', '．': '.', '！': '!', '!': '!', '？': '?', '?': '?',
   '…': '...',
 }
+// A short question/exclamation ending in [怎么/什么/这么/那么/为什么] with an
+// optional particle loses its neutral syllable when the next token is the
+// punctuation. Insert the trained ID-7 silence boundary before that token.
+const SHORT_QUESTION_PUNCTUATION = /[？?！!]/u
+const SHORT_QUESTION_PHRASE =
+  /(?:怎么|什么|这么|那么|为什么)(?:了|呢|啊|呀)?$/u
 const OOV_PUNCTUATION = /[\p{P}\p{S}\p{Z}\p{C}]/u
 const UNSUPPORTED_TEXT = /[\p{Script=Han}\p{L}\p{N}\p{M}]/u
 const HAN_CHAR = /^\p{Script=Han}$/u
@@ -905,6 +911,17 @@ function matchaTextToTokens(text, frontend, options = {}) {
       const punctuation = MATCHA_PUNCTUATION[char]
       if (punctuation) {
         if (!coverageOnly) {
+          if (SHORT_QUESTION_PUNCTUATION.test(char)
+            && tokens[tokens.length - 1] !== '"') {
+            // Quote marks and other OOV punctuation are skipped, so compare
+            // only the spoken Han prefix of this synthesis segment.
+            const spokenPrefix = chars.slice(start, index).join('')
+              .replace(/[^\p{Script=Han}]/gu, '')
+            if (SHORT_QUESTION_PHRASE.test(spokenPrefix)) {
+              const failure = appendToken('"', index)
+              if (failure) return failure
+            }
+          }
           for (const token of punctuation) {
             const failure = appendToken(token, index)
             if (failure) return failure

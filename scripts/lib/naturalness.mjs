@@ -31,6 +31,9 @@ export const RUNTIME_PUNCTUATION = Object.freeze({
 // The real log's final IDs contain neither `;` nor a comma at that boundary.
 export const RUNTIME_REPLACEMENT = Object.freeze({ ...RUNTIME_PUNCTUATION, '；': ';', ';': ';' })
 export const OOV_PUNCTUATION = /[\p{P}\p{S}\p{Z}\p{C}]/u
+// Mirror of the worker's short-question ID-7 injection.
+const SHORT_QUESTION_PUNCTUATION = /[？?！!]/u
+const SHORT_QUESTION_PHRASE = /(?:怎么|什么|这么|那么|为什么)(?:了|呢|啊|呀)?$/u
 const NATIVE_MANAGED_TEXT = /[\p{Letter}\p{Number}]/u
 const HAN = /\p{Script=Han}/u
 export const PCM_PAUSE_POLICY = Object.freeze({
@@ -111,7 +114,8 @@ export function buildTokenStream(text, entries, tokenInventory, options = {}) {
   const tokens = []
   const ranges = []
   const omitted = []
-  for (const span of longestMatchSpans(String(text), entries)) {
+  const source = String(text)
+  for (const span of longestMatchSpans(source, entries)) {
     const start = tokens.length
     const char = span.word
     const reading = entries.get(char)
@@ -121,9 +125,16 @@ export function buildTokenStream(text, entries, tokenInventory, options = {}) {
       tokens.push('.', '.', '.')
     } else if (char === '；' || char === ';') {
       omitted.push({ text: char, charOffset: span.start, reason: 'sentence-boundary-no-token' })
-    } else if (char === '\u200b' || char === '\u2060' || char === '\u2061') {
+    } else if (char === '\u200b' || char === '\u2060' || char === '\u2061'
+      || char === '\u2062' || char === '\u2063') {
       omitted.push({ text: char, charOffset: span.start, reason: 'word-boundary-no-token' })
     } else if (Object.hasOwn(RUNTIME_PUNCTUATION, char)) {
+      if (SHORT_QUESTION_PUNCTUATION.test(char)
+        && tokens[tokens.length - 1] !== SILENCE_TOKEN) {
+        const spokenPrefix = source.slice(0, span.start)
+          .replace(/[^\p{Script=Han}]/gu, '')
+        if (SHORT_QUESTION_PHRASE.test(spokenPrefix)) tokens.push(SILENCE_TOKEN)
+      }
       tokens.push(RUNTIME_PUNCTUATION[char])
     } else if (OOV_PUNCTUATION.test(char)) {
       omitted.push({ text: char, charOffset: span.start, reason: 'runtime-oov-skipped' })

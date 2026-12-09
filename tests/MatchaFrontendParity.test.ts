@@ -57,7 +57,7 @@ describe('Matcha default frontend parity', () => {
   it('matches frozen native tokens for supported production text', async () => {
     const { report } = await fixture()
     expect(validateMatchaFrontendReport(report)).toEqual([])
-    expect(report.cases.filter((row) => row.decision === 'g2p')).toHaveLength(8)
+    expect(report.cases.filter((row) => row.decision === 'g2p')).toHaveLength(11)
     expect(report.cases.filter((row) => row.decision === 'native-fallback')).toHaveLength(3)
     expect(report.cases.filter((row) => row.decision === 'reject')).toHaveLength(1)
   })
@@ -85,6 +85,19 @@ describe('Matcha default frontend parity', () => {
     ])
     expect(cases.find((row) => row.id === 'quotes')?.tokens).toEqual([
       'ni2', 'hao3', ',', 'ta1', 'shuo1', '.',
+    ])
+  })
+
+  it('injects ID7 before strong punctuation in short [怎/什/为什]么 questions', async () => {
+    const { cases } = await fixture()
+    expect(cases.find((row) => row.id === 'short-question-zenme')?.tokens).toEqual([
+      'zen3', 'me', 'le', '"', '?', 'cao3', 'ti4', 'wen4', 'an4', 'gu3', '.',
+    ])
+    expect(cases.find((row) => row.id === 'short-question-shenme')?.tokens).toEqual([
+      'shen2', 'me', '"', '?', 'ta1', 'wen4', 'dao4', '.',
+    ])
+    expect(cases.find((row) => row.id === 'short-question-weishenme')?.tokens).toEqual([
+      'wei4', 'shen2', 'me', '"', '?', 'cao3', 'ti4', 'wen4', '.',
     ])
   })
 

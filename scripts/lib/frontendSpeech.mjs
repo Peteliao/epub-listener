@@ -51,6 +51,9 @@ async function loadProductionModule(relative) {
   return cache.get(digest)
 }
 
+// Text-stage version. The short-question ID-7 boundary is token-stage only
+// (worker.matchaTextToTokens, mirrored by scripts/lib/naturalness.mjs), so it
+// intentionally does not rewrite this text or change this version.
 export const FRONTEND_SPEECH_VERSION = 'frontend-speech-source-sha256-v1'
 
 export async function loadFrontendSpeech() {

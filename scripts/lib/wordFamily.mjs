@@ -311,7 +311,11 @@ export function applySeamlessUtteranceResets(text, rules) {
   return result
 }
 
-/** Mirror of preparePronunciationText(). */
+/**
+ * Mirror of preparePronunciationText(). The short-question ID-7 insertion is
+ * token-stage in worker.matchaTextToTokens() and mirrored by naturalness.mjs;
+ * runtime text stays byte-for-byte unchanged here.
+ */
 export function prepareRuntimeText(text, lists = loadWordLists()) {
   const punctuationResets = applyUtteranceResets(text, lists.protectedWords, lists.resetWords)
   return applySeamlessUtteranceResets(
