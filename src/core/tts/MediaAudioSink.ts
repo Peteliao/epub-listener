@@ -51,6 +51,8 @@ interface PlaybackSession {
   kind: PlaybackKind
   /** The exact src the element was pointed at for this session. */
   url: string
+  /** Detaches this session's ended/error listeners on switch or settle. */
+  detachTerminal: (() => void) | null
   handlers: MediaSinkHandlers | null
   settled: boolean
   started: boolean
@@ -97,9 +99,11 @@ function isAbortError(error: unknown): boolean {
  * The element is reused for every clip, so its events cannot be trusted to
  * belong to the clip that is currently loaded: a queued `ended` from the
  * previous sentence can arrive after the next src is already playing. Every
- * playback therefore owns a session, and terminal events are accepted only
- * when the element itself confirms that the session's resource finished or
- * failed.
+ * playback therefore binds its own ended/error listeners for the exact src it
+ * loaded and detaches them as soon as the session is replaced or settled. A
+ * late event from an old resource then has no listener to run, and a terminal
+ * event is accepted only when the element confirms this session's resource
+ * really finished or failed.
  */
 export class MediaAudioSink {
   private element: HTMLAudioElement | null = null
@@ -270,7 +274,10 @@ export class MediaAudioSink {
 
   stop(): void {
     const session = this.session
-    if (session) session.settled = true
+    if (session) {
+      session.settled = true
+      this.detachTerminalEvents(session)
+    }
     this.session = null
     this.state = 'idle'
     this.clearProbe()
@@ -395,8 +402,6 @@ export class MediaAudioSink {
       element.muted = false
       element.style.cssText =
         'position:fixed;left:-2px;bottom:-2px;width:1px;height:1px;pointer-events:none;'
-      element.addEventListener('ended', this.handleEnded)
-      element.addEventListener('error', this.handleError)
       element.addEventListener('pause', this.handlePause)
       element.addEventListener('timeupdate', this.handleTimeUpdate)
       document.body.appendChild(element)
@@ -414,13 +419,17 @@ export class MediaAudioSink {
     handlers: MediaSinkHandlers | null,
   ): PlaybackSession {
     const previous = this.session
-    if (previous) previous.settled = true
+    if (previous) {
+      previous.settled = true
+      this.detachTerminalEvents(previous)
+    }
     this.clearProbe()
 
     const session: PlaybackSession = {
       id: ++this.sessionSequence,
       kind,
       url,
+      detachTerminal: null,
       handlers,
       settled: false,
       started: false,
@@ -433,6 +442,7 @@ export class MediaAudioSink {
     }
     this.session = session
     this.rememberUrl(url)
+    if (this.element) this.bindTerminalEvents(session, this.element)
     return session
   }
 
@@ -473,31 +483,64 @@ export class MediaAudioSink {
     )
   }
 
-  private readonly handleEnded = (): void => {
-    const session = this.session
-    const element = this.element
-    if (!session || session.settled || !element) return
-    if (!this.hasFinished(element, session)) {
-      // A queued `ended` from the resource the element was moved off.
-      this.staleEvents += 1
-      return
+  /**
+   * Binds ended/error for one playback only. Both the session and its src are
+   * captured in the closure: a shared listener reading `this.session` cannot
+   * tell which resource produced a late event. Switching or settling detaches
+   * these callbacks, so a queued event from an older clip cannot reach the
+   * next session at all.
+   */
+  private bindTerminalEvents(
+    session: PlaybackSession,
+    element: HTMLAudioElement,
+  ): void {
+    const url = session.url
+    const ended = (): void => {
+      if (session.settled || this.session !== session) return
+      if (
+        element.getAttribute('src') !== url ||
+        !this.hasFinished(element, session)
+      ) {
+        // A queued `ended` from the resource the element was moved off.
+        this.staleEvents += 1
+        return
+      }
+      this.finish(session)
     }
-    this.finish(session)
+    const error = (): void => {
+      if (session.settled || this.session !== session) return
+      if (element.getAttribute('src') !== url || !element.error) {
+        this.staleEvents += 1
+        return
+      }
+      const code = element.error.code
+      this.fail(
+        session,
+        new Error(code ? `媒体音频加载失败（${code}）` : '媒体音频加载失败'),
+      )
+    }
+
+    const controller =
+      typeof AbortController === 'function' ? new AbortController() : null
+    const options: AddEventListenerOptions | undefined = controller
+      ? { signal: controller.signal }
+      : undefined
+    element.addEventListener('ended', ended, options)
+    element.addEventListener('error', error, options)
+    // Older Safari ignores signal-aware addEventListener; removing explicitly
+    // keeps the physical guarantee. Both operations are idempotent.
+    session.detachTerminal = () => {
+      controller?.abort()
+      element.removeEventListener('ended', ended)
+      element.removeEventListener('error', error)
+    }
   }
 
-  private readonly handleError = (): void => {
-    const session = this.session
-    const element = this.element
-    if (!session || session.settled || !element) return
-    if (element.getAttribute('src') !== session.url || !element.error) {
-      this.staleEvents += 1
-      return
-    }
-    const code = element.error.code
-    this.fail(
-      session,
-      new Error(code ? `媒体音频加载失败（${code}）` : '媒体音频加载失败'),
-    )
+  private detachTerminalEvents(session: PlaybackSession): void {
+    const detach = session.detachTerminal
+    if (!detach) return
+    session.detachTerminal = null
+    detach()
   }
 
   private readonly handlePause = (): void => {
@@ -529,6 +572,7 @@ export class MediaAudioSink {
   private finish(session: PlaybackSession): void {
     if (session.settled) return
     session.settled = true
+    this.detachTerminalEvents(session)
     this.clearProbe()
     if (this.session === session) {
       this.session = null
@@ -544,6 +588,7 @@ export class MediaAudioSink {
 
     this.clearProbe()
     session.settled = true
+    this.detachTerminalEvents(session)
     this.session = null
     this.state = 'idle'
     this.markFallback(error)

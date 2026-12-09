@@ -24,6 +24,8 @@ import { sentenceCoverage } from './omission.mjs'
 
 export const WORD_BOUNDARY = '\u200b'
 export const UTTERANCE_RESET = '\u2060'
+export const DIALOGUE_RESET = '\u2062'
+export const LONG_CLAUSE_RESET = '\u2063'
 export const SEAMLESS_UTTERANCE_RESET = '\u2061'
 export const HAN = /\p{Script=Han}/u
 const PUNCTUATION = /[\p{P}\p{S}]/u
@@ -245,7 +247,8 @@ export function applyUtteranceResets(text, protectedWords, resetWords) {
     const resetWord = resetWords.find((word) => source.startsWith(word, start))
     if (!resetWord) continue
     if (!boundary && sortedProtected.includes(resetWord)) continue
-    if (!before || before === UTTERANCE_RESET || before === SEAMLESS_UTTERANCE_RESET) continue
+    if (!before || before === UTTERANCE_RESET || before === DIALOGUE_RESET
+      || before === LONG_CLAUSE_RESET || before === SEAMLESS_UTTERANCE_RESET) continue
     insertions.add(boundary ? index : start)
   }
   let result = source
@@ -286,7 +289,9 @@ export function applySeamlessUtteranceResets(text, rules) {
     const wordChars = Array.from(rule.word)
     if (!rule.word || rule.after < 0 || rule.after >= wordChars.length) continue
     for (const index of offsets) {
-      if (source[index] === WORD_BOUNDARY || source[index] === UTTERANCE_RESET || source[index] === SEAMLESS_UTTERANCE_RESET) continue
+      if (source[index] === WORD_BOUNDARY || source[index] === UTTERANCE_RESET
+        || source[index] === DIALOGUE_RESET || source[index] === LONG_CLAUSE_RESET
+        || source[index] === SEAMLESS_UTTERANCE_RESET) continue
       if (!source.startsWith(rule.word, index)) continue
       if (covered.some(([start, end]) => index >= start && index < end)) continue
       covered.push([index, index + rule.word.length])
@@ -319,9 +324,11 @@ export function prepareRuntimeText(text, lists = loadWordLists()) {
   )
 }
 
-/** Mirror of worker.utteranceParts(): returns null when no U+2060 split is needed. */
+/** Mirror of worker.utteranceParts(): returns null when no split is needed. */
 export function utteranceParts(text) {
-  const parts = String(text).split(UTTERANCE_RESET).map((part) => part.trim()).filter(Boolean)
+  const parts = String(text)
+    .split(new RegExp(`[${UTTERANCE_RESET}${DIALOGUE_RESET}${LONG_CLAUSE_RESET}]`))
+    .map((part) => part.trim()).filter(Boolean)
   return parts.length > 1 ? parts : null
 }
 
@@ -333,10 +340,13 @@ export function utteranceSegments(text) {
   let joinBefore = null
   for (let index = 0; index < source.length; index += 1) {
     const sentinel = source[index]
-    if (sentinel !== UTTERANCE_RESET && sentinel !== SEAMLESS_UTTERANCE_RESET) continue
+    if (sentinel !== UTTERANCE_RESET && sentinel !== DIALOGUE_RESET
+      && sentinel !== LONG_CLAUSE_RESET && sentinel !== SEAMLESS_UTTERANCE_RESET) continue
     const part = source.slice(start, index).trim()
     if (part) segments.push({ text: part, joinBefore: segments.length ? joinBefore : null })
-    joinBefore = sentinel === UTTERANCE_RESET ? 'gap' : 'seamless'
+    joinBefore = sentinel === UTTERANCE_RESET ? 'gap'
+      : sentinel === DIALOGUE_RESET ? 'dialogue'
+        : sentinel === LONG_CLAUSE_RESET ? 'clause' : 'seamless'
     start = index + 1
   }
   const part = source.slice(start).trim()
@@ -345,7 +355,9 @@ export function utteranceSegments(text) {
 }
 
 function appSegmentsFromPrepared(prepared, word) {
-  const groups = String(prepared).split(UTTERANCE_RESET).map((part) => part.trim()).filter(Boolean)
+  const groups = String(prepared)
+    .split(new RegExp(`[${UTTERANCE_RESET}${DIALOGUE_RESET}${LONG_CLAUSE_RESET}]`))
+    .map((part) => part.trim()).filter(Boolean)
   if (!groups.length) return []
   return groups.map((text, index) => {
     const seamlessParts = text.includes(SEAMLESS_UTTERANCE_RESET)

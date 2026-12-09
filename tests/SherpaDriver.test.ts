@@ -159,6 +159,14 @@ describe('SherpaDriver', () => {
     expect(play).toHaveBeenCalledTimes(1)
   })
 
+  it('clamps and forwards the dialogue gap to the worker', async () => {
+    const worker = await initialize('sherpa')
+    driver.speak({
+      text: '“怎么了？”草薙问岸谷。', lang: 'zh', rate: 1, dialogueGapMs: 120,
+    }, {})
+    expect(worker.ofType('synth')[0]).toMatchObject({ dialogueGapMs: 80 })
+  })
+
   it('reuses opposite-language pending work once, with Hojo rate applied only at playback', async () => {
     const worker = await initialize()
     const english = { text: 'English', lang: 'en' as const, rate: 1.2, volume: 1.6 }

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  DIALOGUE_RESET,
   buildSpeechUnits,
   groupCharsForRtf,
   joinSentenceText,
+  markDialogueBreaks,
   sentenceTerminal,
 } from '../src/core/text/speechGroups'
 
@@ -19,6 +21,39 @@ describe('joinSentenceText', () => {
     expect(joinSentenceText(['Hello.', 'World.'])).toBe('Hello. World.')
     expect(joinSentenceText(['看起来不错', 'OK.'])).toBe('看起来不错OK.')
     expect(joinSentenceText(['ABC', 'def'])).toBe('ABC def')
+  })
+})
+
+describe('markDialogueBreaks', () => {
+  it('splits a quoted question from its narration without touching display text', () => {
+    const input = '“怎么了？”草薙问岸谷。'
+    expect(markDialogueBreaks(input)).toBe(`“怎么了？”${DIALOGUE_RESET}草薙问岸谷。`)
+    const unit = buildSpeechUnits([sentence(input)])[0]!
+    expect(unit.text).toBe(input)
+    expect(unit.speechText).toBe(`“怎么了？”${DIALOGUE_RESET}草薙问岸谷。`)
+  })
+
+  it('handles exclamation, 』 closers and bare question boundaries', () => {
+    expect(markDialogueBreaks('“站住！”他冲出去。')).toBe(`“站住！”${DIALOGUE_RESET}他冲出去。`)
+    expect(markDialogueBreaks('「别动！」她说。')).toBe(`「别动！」${DIALOGUE_RESET}她说。`)
+    expect(markDialogueBreaks('怎么了？草薙问岸谷。')).toBe(`怎么了？${DIALOGUE_RESET}草薙问岸谷。`)
+  })
+
+  it('leaves statements, unit ends and punctuation-only tails alone', () => {
+    expect(markDialogueBreaks('他走了。她也走了。')).toBe('他走了。她也走了。')
+    expect(markDialogueBreaks('“怎么了？”')).toBe('“怎么了？”')
+    expect(markDialogueBreaks('“怎么了？”……')).toBe('“怎么了？”……')
+  })
+
+  it('does not double-split consecutive ？！ before a closing quote', () => {
+    const text = '“什么？！”他问。'
+    expect(markDialogueBreaks(text)).toBe(`“什么？！”${DIALOGUE_RESET}他问。`)
+    expect(markDialogueBreaks(markDialogueBreaks(text))).toBe(markDialogueBreaks(text))
+  })
+
+  it('is idempotent', () => {
+    const once = markDialogueBreaks('“怎么了？”草薙问岸谷。')
+    expect(markDialogueBreaks(once)).toBe(once)
   })
 })
 

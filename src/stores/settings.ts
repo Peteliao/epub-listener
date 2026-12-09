@@ -144,6 +144,11 @@ function sanitize(raw: unknown): ReaderSettings {
     ? (source.pausePreset as PausePreset)
     : DEFAULT_SETTINGS.pausePreset
 
+  const dialogueGapMs =
+    typeof source.dialogueGapMs === 'number' && Number.isFinite(source.dialogueGapMs)
+      ? Math.min(80, Math.max(40, Math.round(source.dialogueGapMs)))
+      : DEFAULT_SETTINGS.dialogueGapMs
+
   const labNoiseScale =
     typeof source.labNoiseScale === 'number' && Number.isFinite(source.labNoiseScale)
       ? Math.min(1.5, Math.max(0.1, Math.round(source.labNoiseScale * 1000) / 1000))
@@ -181,6 +186,7 @@ function sanitize(raw: unknown): ReaderSettings {
     groupSentences,
     skipEnglishWhenLocked,
     pausePreset,
+    dialogueGapMs,
     labNoiseScale,
     labSilenceScale,
     labNativeFrontend,

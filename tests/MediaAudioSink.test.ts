@@ -84,6 +84,13 @@ function finishClip(audio: HTMLAudioElement): void {
   audio.dispatchEvent(new Event('ended'))
 }
 
+/** Terminal callbacks the sink bound for the sessions seen by a spy. */
+function terminalListeners(audio: HTMLAudioElement, type: 'ended' | 'error') {
+  return vi.mocked(audio.addEventListener).mock.calls
+    .filter((call) => call[0] === type)
+    .map((call) => call[1] as EventListener)
+}
+
 describe('MediaAudioSink', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
@@ -355,6 +362,66 @@ describe('MediaAudioSink', () => {
     finishClip(audio)
 
     expect(onEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('旧 ended 在新 speech 开始后延迟到达时无法触发回调', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    const audio = element()
+    vi.spyOn(audio, 'addEventListener')
+    const remove = vi.spyOn(audio, 'removeEventListener')
+    const abort = vi.spyOn(AbortController.prototype, 'abort')
+
+    const firstEnd = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onEnd: firstEnd })
+    const oldEnded = terminalListeners(audio, 'ended')[0]
+
+    const secondEnd = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onEnd: secondEnd })
+
+    // 每次播放各自绑定，切源时旧会话的监听器必须物理注销。
+    expect(terminalListeners(audio, 'ended')).toHaveLength(2)
+    expect(remove).toHaveBeenCalledWith('ended', oldEnded)
+    // keepalive → 第一段 speech → 第二段 speech，两次切换各注销一次。
+    expect(abort).toHaveBeenCalledTimes(2)
+    // 旧资源排队的回调即使此时才送达，也找不到属于它的监听器。
+    oldEnded(new Event('ended'))
+    expect(firstEnd).not.toHaveBeenCalled()
+    expect(secondEnd).not.toHaveBeenCalled()
+    expect(sink.diagnostics.state).toBe('playing')
+
+    startClip(audio, 0.2)
+    finishClip(audio)
+    expect(secondEnd).toHaveBeenCalledTimes(1)
+    expect(firstEnd).not.toHaveBeenCalled()
+  })
+
+  it('旧 error 在新 speech 开始后延迟到达时无法触发回调', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    const audio = element()
+    vi.spyOn(audio, 'addEventListener')
+    const remove = vi.spyOn(audio, 'removeEventListener')
+
+    const firstError = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onError: firstError })
+    const oldError = terminalListeners(audio, 'error')[0]
+
+    const secondError = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onError: secondError })
+    expect(remove).toHaveBeenCalledWith('error', oldError)
+
+    oldError(new Event('error'))
+    expect(firstError).not.toHaveBeenCalled()
+    expect(secondError).not.toHaveBeenCalled()
+    expect(sink.diagnostics.state).toBe('playing')
+
+    // 新资源自己的 error 仍然走正常降级路径。
+    media(audio).error = { code: 3 } as MediaError
+    audio.dispatchEvent(new Event('error'))
+    expect(secondError).toHaveBeenCalledTimes(1)
+    expect(firstError).not.toHaveBeenCalled()
+    expect(sink.diagnostics.mode).toBe('webaudio')
   })
 
   it('reports an interruption when the system pauses the element', () => {

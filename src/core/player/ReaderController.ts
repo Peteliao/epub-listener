@@ -1816,6 +1816,7 @@ export class ReaderController {
         : this.settings.rate,
       volume: chunk.lang === 'en' ? this.settings.englishVolume : 1,
       silenceScale: this.settings.labSilenceScale,
+      dialogueGapMs: this.settings.dialogueGapMs,
       frontendVersion:
         chunk.lang === 'en'
           ? undefined

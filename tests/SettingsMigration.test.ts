@@ -61,6 +61,17 @@ describe('shusheng.settings.v1 平滑迁移', () => {
     expect(useSettingsStore().settings.labNativeFrontend).toBe(false)
   })
 
+  it('对话停顿缺省 60ms，越界值收敛到 40–80ms', () => {
+    localStorage.clear()
+    expect(useSettingsStore().settings.dialogueGapMs).toBe(60)
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...DEFAULT_SETTINGS, dialogueGapMs: 120 }))
+    setActivePinia(createPinia())
+    expect(useSettingsStore().settings.dialogueGapMs).toBe(80)
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...DEFAULT_SETTINGS, dialogueGapMs: 5 }))
+    setActivePinia(createPinia())
+    expect(useSettingsStore().settings.dialogueGapMs).toBe(40)
+  })
+
   it('patch 与 reset 都经过 sanitize，开关可逆', () => {
     const store = useSettingsStore()
     expect(store.settings.preferChineseOffline).toBe(true)

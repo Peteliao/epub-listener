@@ -53,9 +53,18 @@ const slots = {
 
 // U+2060 starts a fresh utterance with a 120ms pause; U+2061 is a registered
 // word-internal fusion seam joined with a 6–8ms equal-power crossfade.
+// U+2062 marks a dialogue/strong-terminal boundary: also a fresh utterance,
+// but joined with a shorter, configurable natural pause (40–80ms).
+// U+2063 marks a long-clause micro-gap: fixed 35ms, independent of dialogue.
 const UTTERANCE_RESET = '\u2060'
 const SEAMLESS_UTTERANCE_RESET = '\u2061'
+const DIALOGUE_RESET = '\u2062'
+const LONG_CLAUSE_RESET = '\u2063'
 const UTTERANCE_RESET_GAP_MS = 120
+const DEFAULT_DIALOGUE_GAP_MS = 60
+const MIN_DIALOGUE_GAP_MS = 40
+const MAX_DIALOGUE_GAP_MS = 80
+const LONG_CLAUSE_GAP_MS = 35
 const SEAMLESS_FADE_MS = 7
 const WORD_JOINER = '\u200b'
 const MATCHA_FRONTEND_VERSION = 'matcha-g2p-v1'
@@ -77,25 +86,36 @@ const UNSUPPORTED_TEXT = /[\p{Script=Han}\p{L}\p{N}\p{M}]/u
 const HAN_CHAR = /^\p{Script=Han}$/u
 
 function utteranceParts(text, enabled) {
-  if (!enabled || !text.includes(UTTERANCE_RESET)) return null
-  const parts = text.split(UTTERANCE_RESET).map((part) => part.trim()).filter(Boolean)
+  if (!enabled) return null
+  const parts = String(text)
+    .split(new RegExp(`[${UTTERANCE_RESET}${DIALOGUE_RESET}${LONG_CLAUSE_RESET}]`))
+    .map((part) => part.trim()).filter(Boolean)
   return parts.length > 1 ? parts : null
 }
 
 function utteranceSegments(text, enabled) {
-  if (!enabled || (!text.includes(UTTERANCE_RESET) && !text.includes(SEAMLESS_UTTERANCE_RESET))) return null
+  const source = String(text)
+  if (!enabled || (!source.includes(UTTERANCE_RESET)
+    && !source.includes(DIALOGUE_RESET)
+    && !source.includes(LONG_CLAUSE_RESET)
+    && !source.includes(SEAMLESS_UTTERANCE_RESET))) return null
   const segments = []
   let start = 0
   let joinBefore = null
-  for (let index = 0; index < text.length; index += 1) {
-    const sentinel = text[index]
-    if (sentinel !== UTTERANCE_RESET && sentinel !== SEAMLESS_UTTERANCE_RESET) continue
-    const part = text.slice(start, index).trim()
+  for (let index = 0; index < source.length; index += 1) {
+    const sentinel = source[index]
+    if (sentinel !== UTTERANCE_RESET
+      && sentinel !== DIALOGUE_RESET
+      && sentinel !== LONG_CLAUSE_RESET
+      && sentinel !== SEAMLESS_UTTERANCE_RESET) continue
+    const part = source.slice(start, index).trim()
     if (part) segments.push({ text: part, joinBefore: segments.length ? joinBefore : null })
-    joinBefore = sentinel === UTTERANCE_RESET ? 'gap' : 'seamless'
+    joinBefore = sentinel === UTTERANCE_RESET ? 'gap'
+      : sentinel === DIALOGUE_RESET ? 'dialogue'
+        : sentinel === LONG_CLAUSE_RESET ? 'clause' : 'seamless'
     start = index + 1
   }
-  const part = text.slice(start).trim()
+  const part = source.slice(start).trim()
   if (part) segments.push({ text: part, joinBefore: segments.length ? joinBefore : null })
   return segments.length > 1 ? segments : null
 }
@@ -175,23 +195,44 @@ function joinSeamlessUtteranceAudio(results, sampleRate, fadeMs = SEAMLESS_FADE_
   return { samples, sampleRate }
 }
 
-function joinSegmentedAudio(results, sampleRate, segments) {
-  const seamlessOnly = segments.every((segment) => segment.joinBefore !== 'gap')
+function joinSegmentedAudio(results, sampleRate, segments, dialogueGapMs = DEFAULT_DIALOGUE_GAP_MS) {
+  const gapMs = Math.min(
+    MAX_DIALOGUE_GAP_MS,
+    Math.max(MIN_DIALOGUE_GAP_MS, Number(dialogueGapMs) || DEFAULT_DIALOGUE_GAP_MS),
+  )
   const groups = []
-  let current = [results[0]]
+  let current = { items: [results[0]], gapBefore: 0 }
   for (let index = 1; index < results.length; index += 1) {
-    if (segments[index].joinBefore === 'seamless') current.push(results[index])
+    const joinBefore = segments[index].joinBefore
+    if (joinBefore === 'seamless') current.items.push(results[index])
     else {
       groups.push(current)
-      current = [results[index]]
+      current = {
+        items: [results[index]],
+        gapBefore: joinBefore === 'dialogue' ? gapMs
+          : joinBefore === 'clause' ? LONG_CLAUSE_GAP_MS
+            : UTTERANCE_RESET_GAP_MS,
+      }
     }
   }
   groups.push(current)
-  if (seamlessOnly) return joinSeamlessUtteranceAudio(groups.flat(), sampleRate)
-  const joined = groups.map((group) => group.length === 1
-    ? group[0]
-    : joinSeamlessUtteranceAudio(group, sampleRate))
-  return joinUtteranceAudio(joined, sampleRate, UTTERANCE_RESET_GAP_MS)
+  const joined = groups.map((group) => group.items.length === 1
+    ? group.items[0]
+    : joinSeamlessUtteranceAudio(group.items, sampleRate))
+  if (!groups.some((group) => group.gapBefore > 0)) {
+    return joinSeamlessUtteranceAudio(joined, sampleRate)
+  }
+  const gapSamples = (group) => Math.round(sampleRate * group.gapBefore / 1000)
+  const total = joined.reduce((sum, item) => sum + item.samples.length, 0)
+    + groups.slice(1).reduce((sum, group) => sum + gapSamples(group), 0)
+  const samples = new Float32Array(total)
+  let offset = 0
+  joined.forEach((item, index) => {
+    if (index > 0) offset += gapSamples(groups[index])
+    samples.set(item.samples, offset)
+    offset += item.samples.length
+  })
+  return { samples, sampleRate }
 }
 
 // The published runtime is built for Node and unconditionally imports
@@ -806,7 +847,10 @@ function fallbackHanTokens(chars, index, frontend) {
 // a reading is only used when the model has a token for it. 地 stays out on
 // purpose: the book overlay knows adverbial 地 better than pinyin-pro.
 const CONTEXT_POLYPHONES = new Set(Array.from('了着得长重行乐处还发觉为好数调降盛一不'))
-const CONTEXT_BOUNDARY = new Set([WORD_JOINER, UTTERANCE_RESET, SEAMLESS_UTTERANCE_RESET])
+const CONTEXT_BOUNDARY = new Set([
+  WORD_JOINER, UTTERANCE_RESET, DIALOGUE_RESET, LONG_CLAUSE_RESET,
+  SEAMLESS_UTTERANCE_RESET,
+])
 
 function contextPolyphoneTokens(chars, index, frontend) {
   if (!CONTEXT_POLYPHONES.has(chars[index])) return null
@@ -921,7 +965,10 @@ function matchaTextToTokens(text, frontend, options = {}) {
 
   let rangeStart = 0
   for (let index = 0; index < chars.length; index += 1) {
-    if (chars[index] !== WORD_JOINER && chars[index] !== UTTERANCE_RESET && chars[index] !== SEAMLESS_UTTERANCE_RESET) continue
+    const char = chars[index]
+    if (char !== WORD_JOINER && char !== UTTERANCE_RESET
+      && char !== DIALOGUE_RESET && char !== LONG_CLAUSE_RESET
+      && char !== SEAMLESS_UTTERANCE_RESET) continue
     const failure = appendRange(rangeStart, index)
     if (failure) return failure
     rangeStart = index + 1
@@ -1162,7 +1209,8 @@ async function synthesize(data) {
     if (!directTokens) {
       resetSegments = utteranceSegments(text, lang === 'zh' && slot.modelType === 'matcha')
       parts = resetSegments ? resetSegments.map((segment) => segment.text) : null
-      if (!parts) text = text.replaceAll(UTTERANCE_RESET, '').replaceAll(SEAMLESS_UTTERANCE_RESET, '')
+      if (!parts) text = text.replaceAll(UTTERANCE_RESET, '').replaceAll(DIALOGUE_RESET, '')
+        .replaceAll(LONG_CLAUSE_RESET, '').replaceAll(SEAMLESS_UTTERANCE_RESET, '')
     }
 
     const generate = (input, tokens) => {
@@ -1186,7 +1234,12 @@ async function synthesize(data) {
       ? parts.map((part) => generate(part.tokens ? '' : part, part.tokens))
       : null
     const result = rendered
-      ? joinSegmentedAudio(rendered, rendered[0].sampleRate || slot.sampleRate, resetSegments)
+      ? joinSegmentedAudio(
+        rendered,
+        rendered[0].sampleRate || slot.sampleRate,
+        resetSegments,
+        data.dialogueGapMs,
+      )
       : generate(directTokens ? '' : text, directTokens || undefined)
     if (!result || !result.samples || result.samples.length === 0) {
       throw new Error('The model returned an empty audio buffer.')

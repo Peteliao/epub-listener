@@ -29,6 +29,26 @@ export const SEMANTIC_CONNECTIVES = [
 const CLAUSE_END = /[。！？!?；;…\n]/
 const ANY_PAUSE = /[，,、：:]/
 const HAN = /\p{Script=Han}/gu
+const HAN_CHAR = /\p{Script=Han}/u
+// C4 long-clause protection: U+2063 is a dedicated fixed 35ms micro-gap,
+// independent of the dialogue U+2062 setting (40–80ms). It changes only
+// speechText, never the displayed book text.
+const LONG_CLAUSE_RESET = '\u2063'
+const ASPECT_PARTICLE = /[了过着]/
+const DEMONSTRATIVE = /[此之其该]/
+const ASPECT_COMPOUNDS = new Set([
+  // 了
+  '了解', '了结', '为了', '除了', '算了', '罢了',
+  // 过
+  '过去', '过来', '经过', '通过', '不过', '难过', '超过',
+  '透过', '路过', '越过', '度过', '走过',
+  // 着
+  '着急', '着迷', '接着', '沿着', '随着', '朝着', '向着',
+  '当着', '意味着',
+])
+const LONG_CLAUSE_MIN_CHARS = 12
+const LONG_CLAUSE_MIN_BEFORE = 6
+const LONG_CLAUSE_MIN_AFTER = 4
 const SEMANTIC_COMMA = '，'
 const VOCATIVE = /(^|[“”‘’「」『』（）()\s])((?:叔叔|阿姨|爷爷|奶奶|外公|外婆|舅舅|姑姑|老师|师傅|医生|先生|女士|大哥|大姐|同志|同学|小朋友))(您|你)(?![的])/u
 
@@ -63,6 +83,49 @@ function findWordAt(text: string, index: number): string | null {
 }
 
 /**
+ * C4: protect one unpaused long clause at an aspect+demonstrative (or aspect+
+ * four-character phrase) boundary. The worker turns the marker into a separate
+ * Matcha request joined by the dialogue short-gap setting; the marker is OOV
+ * for the G2P front end and never reaches the model as a token.
+ *
+ * Deliberately generic: no single character is hard-coded as the target, and
+ * short/already-paused clauses are left untouched. At most one seam is added.
+ */
+export function planLongClauseBreak(input: string): string {
+  const text = String(input)
+  if (!text || text.includes(LONG_CLAUSE_RESET) || ANY_PAUSE.test(text)) return text
+  const chars = Array.from(text)
+  const totalHan = chars.filter((char) => HAN_CHAR.test(char)).length
+  if (totalHan < LONG_CLAUSE_MIN_CHARS) return text
+
+  let generic: string | null = null
+  for (let index = 0; index < chars.length - 1; index += 1) {
+    if (!ASPECT_PARTICLE.test(chars[index]!)) continue
+    const next = chars[index + 1]!
+    if (!HAN_CHAR.test(next) || ASPECT_PARTICLE.test(next)) continue
+    // 了解/了结/为了、过去/过来/经过/通过、着急/着迷/接着 等固定词不能拆。
+    // Some compounds have the aspect character in the second slot (为了/经过/通过).
+    if (ASPECT_COMPOUNDS.has(`${chars[index]}${next}`)) continue
+    if (index > 0 && ASPECT_COMPOUNDS.has(`${chars[index - 1]}${chars[index]}`)) continue
+    let before = 0
+    for (let cursor = 0; cursor <= index; cursor += 1) {
+      if (HAN_CHAR.test(chars[cursor]!)) before += 1
+    }
+    if (before < LONG_CLAUSE_MIN_BEFORE) continue
+    let after = 0
+    for (let cursor = index + 1; cursor < chars.length && !CLAUSE_END.test(chars[cursor]!); cursor += 1) {
+      if (HAN_CHAR.test(chars[cursor]!)) after += 1
+    }
+    const split = `${chars.slice(0, index + 1).join('')}${LONG_CLAUSE_RESET}${chars.slice(index + 1).join('')}`
+    // A following demonstrative is the highest-value seam; only fall back to
+    // the generic four-character tail when no such boundary exists.
+    if (DEMONSTRATIVE.test(next)) return split
+    if (after >= LONG_CLAUSE_MIN_AFTER && !generic) generic = split
+  }
+  return generic ?? text
+}
+
+/**
  * Adds a comma after a conservative direct address, or at most one semantic
  * comma before a safe conjunction. Both transformations only affect speechText
  * and are idempotent.
@@ -79,7 +142,7 @@ export function planSpeechPhrasing(
   }
   if (maxBreaths <= 0) return text
   const addressed = text.replace(VOCATIVE, '$1$2，$3')
-  if (addressed !== text) return addressed
+  if (addressed !== text) return planLongClauseBreak(addressed)
   // A clause that already has any pause punctuation is left alone. This keeps
   // the planner from stacking a second pause in an already-phrased sentence and
   // also makes a second pass idempotent: the inserted comma is now a pause.
@@ -121,11 +184,11 @@ export function planSpeechPhrasing(
     index += word.length
   }
 
-  if (!insertions.length) return text
+  if (!insertions.length) return planLongClauseBreak(text)
   let result = text
   for (let cursor = insertions.length - 1; cursor >= 0; cursor -= 1) {
     const position = insertions[cursor]!
     result = `${result.slice(0, position)}${SEMANTIC_COMMA}${result.slice(position)}`
   }
-  return result
+  return planLongClauseBreak(result)
 }

@@ -10,9 +10,15 @@ public/models/manifest.json text eol=lf
 # Worker runtimes are sha256-pinned in the manifest (glue/apiSha256,
 # hojo voices/tok). Never let a Windows checkout rewrite their line endings;
 # .wasm/.onnx stay binary and are excluded by matching extensions only.
-public/sherpa/runtime/**/*.js text eol=lf
+public/sherpa/runtime/** text eol=lf
 public/hojo/runtime/**/*.js text eol=lf
 public/hojo/runtime/**/*.mjs text eol=lf
+
+# Every manifest / sha256 sidecar participates in byte-for-byte verification.
+# Keep them LF even on core.autocrlf=true checkouts.
+**/manifest.json text eol=lf
+**/*.sha256 text eol=lf
+**/*sha256* text eol=lf
 
 # Pronunciation assets are verified byte-for-byte by compile-*.mjs --verify.
 # Without eol=lf, a Windows checkout (core.autocrlf=true) rewrites CRLF and both

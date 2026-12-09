@@ -43,7 +43,10 @@ async function loadProductionModule(relative) {
   })
   const digest = hash(outputText)
   if (!cache.has(digest)) {
-    cache.set(digest, import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}#${digest}`))
+    // Node 22's vm.SourceTextModule (used by Vitest's vmThreads pool) rejects
+    // data URLs carrying a fragment identifier. The digest is already the Map
+    // key, so the URL does not need it.
+    cache.set(digest, import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`))
   }
   return cache.get(digest)
 }

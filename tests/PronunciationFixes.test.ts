@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import vm from 'node:vm'
 import { describe, expect, it } from 'vitest'
+import { DIALOGUE_RESET } from '../src/core/text/speechGroups'
 import {
   SEAMLESS_UTTERANCE_RESET,
   UTTERANCE_RESET,
@@ -56,7 +57,7 @@ function loadWorker() {
   }
   vm.createContext(context)
   vm.runInContext(
-    `${workerSource}\n;globalThis.__probe = { utteranceParts, utteranceSegments, joinUtteranceAudio, joinSeamlessUtteranceAudio, joinSegmentedAudio, UTTERANCE_RESET, SEAMLESS_UTTERANCE_RESET, SEAMLESS_FADE_MS, EDGE_PAD_HEAD_MS, EDGE_PAD_TAIL_MS, synthesize, slots }`,
+    `${workerSource}\n;globalThis.__probe = { utteranceParts, utteranceSegments, joinUtteranceAudio, joinSeamlessUtteranceAudio, joinSegmentedAudio, UTTERANCE_RESET, DIALOGUE_RESET, LONG_CLAUSE_RESET, SEAMLESS_UTTERANCE_RESET, SEAMLESS_FADE_MS, UTTERANCE_RESET_GAP_MS, DEFAULT_DIALOGUE_GAP_MS, LONG_CLAUSE_GAP_MS, EDGE_PAD_HEAD_MS, EDGE_PAD_TAIL_MS, synthesize, slots }`,
     context,
   )
   return { probe: (context as any).__probe, messages }
@@ -98,6 +99,16 @@ describe('2026-11-11 第五次复听：地盘是长句韵律问题', () => {
     )
     expect(preparePronunciationText(prepared)).toBe(prepared)
     expect(applyUtteranceResets(prepared)).toBe(prepared)
+  })
+
+  it('U+2062 短气口不被后续读音保护误删，也不被无缝规则跨越', () => {
+    const text = `“怎么了？”${DIALOGUE_RESET}草薙问岸谷。`
+    expect(preparePronunciationText(text)).toBe(text)
+    expect(preparePronunciationText(preparePronunciationText(text))).toBe(text)
+    const withResetWord = `看穿了${DIALOGUE_RESET}地盘之争`
+    expect(preparePronunciationText(withResetWord)).toContain(DIALOGUE_RESET)
+    const clause = '看穿了\u2063此偷梁换柱之法'
+    expect(preparePronunciationText(clause)).toBe(clause)
   })
 
   it('句首的重置词、更长的复合词、普通保护词都不触发切分', () => {
@@ -247,5 +258,73 @@ describe('worker 的语句重置', () => {
     await probe.synthesize(job('plain', preparePronunciationText('一些会占便宜的有钱人；')))
     expect(calls).toHaveLength(1)
     expect(calls[0]).not.toContain(UTTERANCE_RESET)
+  })
+
+  it('U+2062 只按对话段切分，并用可调 40–80ms 间隙拼接', () => {
+    const { probe } = loadWorker()
+    expect(probe.DIALOGUE_RESET).toBe(DIALOGUE_RESET)
+    const text = `“怎么了？”${DIALOGUE_RESET}草薙问岸谷。`
+    expect(probe.utteranceSegments(text, true)).toEqual([
+      { text: '“怎么了？”', joinBefore: null },
+      { text: '草薙问岸谷。', joinBefore: 'dialogue' },
+    ])
+    expect(probe.utteranceParts(text, true)).toHaveLength(2)
+    const results = [
+      { samples: new Float32Array(100).fill(0.25), sampleRate: 1000 },
+      { samples: new Float32Array(70).fill(-0.5), sampleRate: 1000 },
+    ]
+    const segments = probe.utteranceSegments(text, true)
+    expect(probe.joinSegmentedAudio(results, 1000, segments, 40).samples).toHaveLength(210)
+    expect(probe.joinSegmentedAudio(results, 1000, segments, 80).samples).toHaveLength(250)
+    // Out-of-range values are clamped rather than silently producing a long gap.
+    expect(probe.joinSegmentedAudio(results, 1000, segments, 500).samples).toHaveLength(250)
+    expect(probe.joinSegmentedAudio(results, 1000, segments, 1).samples).toHaveLength(210)
+  })
+
+  it('U+2063 长句微气口固定 35ms，不受对话 80ms 设置影响', () => {
+    const { probe } = loadWorker()
+    const text = '可惜汤川看穿了\u2063此偷梁换柱之法。'
+    expect(probe.LONG_CLAUSE_RESET).toBe('\u2063')
+    expect(probe.utteranceSegments(text, true)).toEqual([
+      { text: '可惜汤川看穿了', joinBefore: null },
+      { text: '此偷梁换柱之法。', joinBefore: 'clause' },
+    ])
+    const results = [
+      { samples: new Float32Array(100), sampleRate: 1000 },
+      { samples: new Float32Array(70), sampleRate: 1000 },
+    ]
+    const segments = probe.utteranceSegments(text, true)
+    expect(probe.joinSegmentedAudio(results, 1000, segments, 80).samples).toHaveLength(205)
+  })
+
+  it('真实 synth 任务把引号问句与后句拆成两次请求', async () => {
+    const { probe, messages } = loadWorker()
+    const slot = probe.slots.zh
+    slot.ready = true
+    slot.modelType = 'matcha'
+    slot.sampleRate = 22050
+    slot.numSpeakers = 1
+    slot.speakerId = 0
+    const calls: string[] = []
+    slot.tts = {
+      generateWithConfig: (text: string) => {
+        calls.push(text)
+        return { samples: new Float32Array(2205).fill(0.1), sampleRate: 22050 }
+      },
+    }
+    const text = `“怎么了？”${DIALOGUE_RESET}草薙问岸谷。`
+    await probe.synthesize({
+      type: 'synth', jobId: 'dialogue', lang: 'zh', epoch: 1,
+      text, speed: 1, dialogueGapMs: 60,
+    })
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toContain('怎么了')
+    expect(calls[1]).toContain('草薙')
+    expect(calls.every((part) => !part.includes(DIALOGUE_RESET))).toBe(true)
+    const result = messages.find((message) => message.type === 'result')
+    const pads = Math.round(22050 * probe.EDGE_PAD_HEAD_MS / 1000)
+      + Math.round(22050 * probe.EDGE_PAD_TAIL_MS / 1000)
+    expect(result.samples.byteLength / 4)
+      .toBe(2205 * 2 + Math.round(22050 * 0.06) + pads)
   })
 })

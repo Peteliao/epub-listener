@@ -82,6 +82,8 @@ export interface ReaderSettings {
   /** Skip English chunks while the screen is locked in AI mode. */
   skipEnglishWhenLocked: boolean
   pausePreset: PausePreset
+  /** Short pause between a dialogue question/exclamation and its narration (ms). */
+  dialogueGapMs: number
   /** null keeps the value declared by the voice pack. */
   labNoiseScale: number | null
   labSilenceScale: number
@@ -160,6 +162,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   groupSentences: true,
   skipEnglishWhenLocked: true,
   pausePreset: 'standard',
+  dialogueGapMs: 60,
   labNoiseScale: null,
   labSilenceScale: 1,
   labNativeFrontend: false,

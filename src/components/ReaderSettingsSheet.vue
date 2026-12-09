@@ -105,7 +105,12 @@ const TAB_KEYS: Record<SettingsTab, Array<keyof ReaderSettings>> = {
     'englishVolume',
     'englishRate',
   ],
-  advanced: ['labNoiseScale', 'labSilenceScale', 'labNativeFrontend'],
+  advanced: [
+    'dialogueGapMs',
+    'labNoiseScale',
+    'labSilenceScale',
+    'labNativeFrontend',
+  ],
 }
 
 const activeTab = ref<SettingsTab>('speech')
@@ -604,6 +609,11 @@ function changeNoiseScale(event: Event): void {
 function changeSilenceScale(event: Event): void {
   const value = Number((event.target as HTMLInputElement).value)
   if (Number.isFinite(value)) emit('patch', { labSilenceScale: value })
+}
+
+function changeDialogueGap(event: Event): void {
+  const value = Number((event.target as HTMLInputElement).value)
+  if (Number.isFinite(value)) emit('patch', { dialogueGapMs: value })
 }
 
 function voiceQualityLabel(voice: VoiceOption): string {
@@ -1426,6 +1436,34 @@ function removeEnglishPack(): void {
               </button>
             </div>
           </div>
+          <div class="lab-block">
+            <div class="lab-head">
+              <span>对话停顿 · 问句后拼接</span>
+              <span class="lab-value">{{ settings.dialogueGapMs }} ms</span>
+            </div>
+            <input
+              class="lab-range"
+              type="range"
+              min="40"
+              max="80"
+              step="5"
+              :value="settings.dialogueGapMs"
+              aria-label="dialogueGapMs"
+              @change="changeDialogueGap"
+            />
+            <div class="lab-foot">
+              <small>“怎么了？”与后句之间的自然气口；改动后下一句重新合成。</small>
+              <button
+                v-if="isDirty('dialogueGapMs')"
+                type="button"
+                class="pack-link"
+                @click="revert('dialogueGapMs')"
+              >
+                重置为 60ms
+              </button>
+            </div>
+          </div>
+
           <div class="lab-block" v-if="settings.engine === 'sherpa'">
             <div class="lab-head">
               <span>Matcha 音素直输前端</span>

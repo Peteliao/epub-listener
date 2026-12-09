@@ -91,6 +91,47 @@ export function joinSentenceText(parts: readonly string[]): string {
 }
 
 const CLOSERS = /[”’」』）】》〉"']+$/u
+const CLOSER_CHARS = new Set(Array.from('”’」』）】》〉〕］｝"\')]}'))
+const STRONG_TERMINAL = /[？?！!…]/
+const READABLE = /[\p{L}\p{N}]/u
+
+/**
+ * U+2062 asks the worker to split one grouped `speechText` into independent
+ * Matcha requests joined by a short natural pause. Unlike U+2060 (120ms word
+ * reset), this is only produced at dialogue/strong-terminal boundaries.
+ */
+export const DIALOGUE_RESET = '\u2062'
+
+/**
+ * Marks a strong terminal followed by more text so the worker never synthesizes
+ * a short question/exclamation and its narration in one utterance. Display
+ * text is untouched; the marker is an OOV control character the G2P skips.
+ * Idempotent, and statement-only `。` boundaries are left to normal grouping.
+ */
+export function markDialogueBreaks(text: string): string {
+  const chars = Array.from(String(text))
+  const insertions: number[] = []
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index]!
+    const strong = STRONG_TERMINAL.test(char)
+    if (!strong && char !== '。' && char !== '.') continue
+    let closerEnd = index + 1
+    while (closerEnd < chars.length && CLOSER_CHARS.has(chars[closerEnd]!)) closerEnd += 1
+    const closedDialogue = closerEnd > index + 1
+    if (!strong && !closedDialogue) continue
+    if (closerEnd >= chars.length) continue
+    let next = closerEnd
+    while (next < chars.length && /\s/u.test(chars[next]!)) next += 1
+    if (next >= chars.length || !READABLE.test(chars[next]!)) continue
+    if (chars.slice(closerEnd, next).includes(DIALOGUE_RESET)) continue
+    insertions.push(closerEnd)
+  }
+  if (!insertions.length) return String(text)
+  for (const position of insertions.sort((a, b) => b - a)) {
+    chars.splice(position, 0, DIALOGUE_RESET)
+  }
+  return chars.join('')
+}
 
 /** Classify the last meaningful punctuation of a sentence for grouping. */
 export function sentenceTerminal(text: string): SentenceTerminal {
@@ -151,9 +192,11 @@ export function buildSpeechUnits(
       start,
       end,
       text: joinSentenceText(group.map((sentence) => sentence.text)),
-      speechText: joinSentenceText(
+      // Only speechText carries the split marker: highlighting and book text
+      // keep their original offsets, while Matcha gets two utterances.
+      speechText: markDialogueBreaks(joinSentenceText(
         group.map((sentence) => sentence.speechText),
-      ),
+      )),
       paragraphEnd: sentences[end]!.paragraphEnd,
       dialogue: Boolean(sentences[start]!.dialogue),
       terminal: sentenceTerminal(sentences[end]!.speechText),

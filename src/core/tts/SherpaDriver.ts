@@ -26,6 +26,8 @@ export interface SherpaSynthesisOptions {
   frontendVersion?: MatchaFrontendVersion
   /** Complete token sequence for controlled acoustic experiments. */
   tokens?: readonly string[]
+  /** Dialogue/strong-terminal pause inserted between independent Matcha requests. */
+  dialogueGapMs?: number
 }
 
 export interface SherpaSpeakOptions extends SherpaSynthesisOptions {
@@ -139,6 +141,7 @@ interface SynthesisRequest {
   volume: number
   frontendVersion?: MatchaFrontendVersion
   tokens?: readonly string[]
+  dialogueGapMs: number
 }
 
 interface PrefetchPlan {
@@ -180,6 +183,9 @@ interface RuntimeSlot {
 
 const CACHE_LIMIT = 8
 const MAX_PENDING = 3
+const DEFAULT_DIALOGUE_GAP_MS = 60
+const MIN_DIALOGUE_GAP_MS = 40
+const MAX_DIALOGUE_GAP_MS = 80
 const INIT_TIMEOUT_MS = 120_000
 const HOJO_INIT_TIMEOUT_MS = 180_000
 const SYNTH_TIMEOUT_MS = 25_000
@@ -244,13 +250,14 @@ function synthesisKey(
   volume: number,
   frontendVersion?: MatchaFrontendVersion,
   tokens?: readonly string[],
+  dialogueGapMs = 60,
 ): string {
   const frontend = tokens
     ? `tokens:${JSON.stringify(tokens)}`
     : frontendVersion ?? (engine === 'sherpa' && lang === 'zh' ? 'matcha-g2p-v1' : 'native')
   return `${engine}|${lang}|${speakerId}|${rate.toFixed(2)}|${silenceScale.toFixed(
     2,
-  )}|${volume.toFixed(2)}|${frontend}|${text}`
+  )}|${volume.toFixed(2)}|${frontend}|${dialogueGapMs}|${text}`
 }
 
 /** Hojo generates at 1×; the media element applies the reading rate. */
@@ -970,6 +977,13 @@ export class SherpaDriver {
     const frontendVersion = tokens || lang !== 'zh' || engine !== 'sherpa'
       ? undefined
       : options.frontendVersion ?? 'matcha-g2p-v1'
+    const dialogueGapMs = Math.min(
+      MAX_DIALOGUE_GAP_MS,
+      Math.max(
+        MIN_DIALOGUE_GAP_MS,
+        Math.round(Number(options.dialogueGapMs ?? DEFAULT_DIALOGUE_GAP_MS) || DEFAULT_DIALOGUE_GAP_MS),
+      ),
+    )
     return {
       key: synthesisKey(
         engine,
@@ -981,6 +995,7 @@ export class SherpaDriver {
         volume,
         frontendVersion,
         tokens,
+        dialogueGapMs,
       ),
       text: options.text,
       lang,
@@ -991,6 +1006,7 @@ export class SherpaDriver {
       volume,
       frontendVersion,
       tokens,
+      dialogueGapMs,
     }
   }
 
@@ -1014,7 +1030,7 @@ export class SherpaDriver {
 
   private requestBuffer(request: SynthesisRequest, idle = false): Promise<AudioBuffer> {
     const { key, text, lang, engine, speed, speakerId, silenceScale, volume,
-      frontendVersion, tokens } = request
+      frontendVersion, tokens, dialogueGapMs } = request
     const slot = this.slots[lang]
     const cached = slot.cache.get(key)
     if (cached) {
@@ -1087,6 +1103,7 @@ export class SherpaDriver {
         speakerId,
         silenceScale,
         volume,
+        dialogueGapMs,
         ...(frontendVersion ? { frontendVersion } : {}),
         ...(tokens ? { tokens: [...tokens] } : {}),
       })

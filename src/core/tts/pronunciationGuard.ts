@@ -22,6 +22,10 @@ export const UTTERANCE_RESET = '\u2060'
 /** Word-internal synthesis seam joined with a short crossfade, not a pause. */
 export const SEAMLESS_UTTERANCE_RESET = '\u2061'
 
+/** Dialogue/long-clause short-gap markers inserted by the text planner. */
+export const DIALOGUE_RESET = '\u2062'
+export const LONG_CLAUSE_RESET = '\u2063'
+
 /**
  * Pre-word seams must not cut a compound apart. 递给 is registered as a
  * `after = 0` rule, so it is never split when the character before it makes it
@@ -170,7 +174,8 @@ export function applyUtteranceResets(
     const resetWord = words.find((word) => source.startsWith(word, start))
     if (!resetWord) continue
     if (!boundary && sortedProtected.includes(resetWord)) continue
-    if (!before || before === UTTERANCE_RESET || before === SEAMLESS_UTTERANCE_RESET) continue
+    if (!before || before === UTTERANCE_RESET || before === DIALOGUE_RESET
+      || before === LONG_CLAUSE_RESET || before === SEAMLESS_UTTERANCE_RESET) continue
     insertions.add(boundary ? index : start)
   }
   let result = source
@@ -233,7 +238,9 @@ export function applySeamlessUtteranceResets(
     const wordChars = Array.from(rule.word)
     if (!rule.word || rule.after < 0 || rule.after >= wordChars.length) continue
     for (const index of offsets) {
-      if (source[index] === WORD_BOUNDARY || source[index] === UTTERANCE_RESET || source[index] === SEAMLESS_UTTERANCE_RESET) continue
+      if (source[index] === WORD_BOUNDARY || source[index] === UTTERANCE_RESET
+        || source[index] === DIALOGUE_RESET || source[index] === LONG_CLAUSE_RESET
+        || source[index] === SEAMLESS_UTTERANCE_RESET) continue
       if (!source.startsWith(rule.word, index)) continue
       if (covered.some(([start, end]) => index >= start && index < end)) continue
       covered.push([index, index + rule.word.length])
