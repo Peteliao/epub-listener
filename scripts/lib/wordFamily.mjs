@@ -28,6 +28,9 @@ export const SEAMLESS_UTTERANCE_RESET = '\u2061'
 export const HAN = /\p{Script=Han}/u
 const PUNCTUATION = /[\p{P}\p{S}]/u
 
+// Mirror of SEAMLESS_LEAD_BLOCKED_BEFORE in pronunciationGuard.ts.
+const SEAMLESS_LEAD_BLOCKED_BEFORE = Object.freeze({ 递给: '传投邮快呈转交' })
+
 function codePointOffsets(text) {
   const offsets = []
   let offset = 0
@@ -252,6 +255,26 @@ export function applyUtteranceResets(text, protectedWords, resetWords) {
   return result
 }
 
+/** Mirror of leadSeamIndex() in pronunciationGuard.ts. */
+function leadSeamIndex(source, offsets, index, word) {
+  const position = offsets.indexOf(index)
+  const insertion = position > 0 && source.slice(offsets[position - 1], index) === WORD_BOUNDARY
+    ? offsets[position - 1]
+    : index
+  const insertPosition = offsets.indexOf(insertion)
+  const before = insertPosition > 0 ? source.slice(offsets[insertPosition - 1], insertion) : ''
+  const blocked = SEAMLESS_LEAD_BLOCKED_BEFORE[word]
+  if (blocked && before && blocked.includes(before)) return -1
+  let han = 0
+  for (let cursor = insertPosition - 1; cursor >= 0; cursor -= 1) {
+    const char = source.slice(offsets[cursor], offsets[cursor + 1] ?? source.length)
+    if (char === WORD_BOUNDARY) continue
+    if (!HAN.test(char)) break
+    han += 1
+  }
+  return han >= 2 ? insertion : -1
+}
+
 export function applySeamlessUtteranceResets(text, rules) {
   const source = String(text)
   if (!source) return source
@@ -260,13 +283,19 @@ export function applySeamlessUtteranceResets(text, rules) {
   const offsets = codePointOffsets(source)
   const sorted = [...rules].sort((a, b) => Array.from(b.word).length - Array.from(a.word).length)
   for (const rule of sorted) {
-    if (!rule.word || rule.after <= 0 || rule.after >= Array.from(rule.word).length) continue
+    const wordChars = Array.from(rule.word)
+    if (!rule.word || rule.after < 0 || rule.after >= wordChars.length) continue
     for (const index of offsets) {
       if (source[index] === WORD_BOUNDARY || source[index] === UTTERANCE_RESET || source[index] === SEAMLESS_UTTERANCE_RESET) continue
       if (!source.startsWith(rule.word, index)) continue
       if (covered.some(([start, end]) => index >= start && index < end)) continue
       covered.push([index, index + rule.word.length])
-      const split = index + Array.from(rule.word).slice(0, rule.after).join('').length
+      if (rule.after === 0) {
+        const insertion = leadSeamIndex(source, offsets, index, rule.word)
+        if (insertion >= 0 && source[insertion] !== SEAMLESS_UTTERANCE_RESET) insertions.push(insertion)
+        continue
+      }
+      const split = index + wordChars.slice(0, rule.after).join('').length
       if (source[split] !== SEAMLESS_UTTERANCE_RESET) insertions.push(split)
     }
   }

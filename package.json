@@ -61,7 +61,8 @@
     "health": "node scripts/pronunciation-health.mjs",
     "pronunciation:auto": "node scripts/auto-pronunciation-loop.mjs",
     "iterate": "node scripts/self-iterate.mjs",
-    "audit:all": "node scripts/audit-all.mjs"
+    "audit:all": "node scripts/audit-all.mjs",
+    "lab:integrity": "node scripts/lab-integrity.mjs"
   },
   "dependencies": {
     "driver.js": "^1.10.2",

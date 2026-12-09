@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { Highlighter } from '../src/core/reader/Highlighter'
+import { normalizeSpeechText } from '../src/core/text/TextNormalizer'
+import {
+  preparePronunciationText,
+  SEAMLESS_UTTERANCE_RESET,
+  WORD_BOUNDARY,
+} from '../src/core/tts/pronunciationGuard'
 
 function build(html: string, spineIndex = 2): Highlighter {
   document.head.innerHTML = ''
@@ -213,6 +219,23 @@ describe('Highlighter', () => {
       second.sentences.reduce((total, sentence) => total + sentence.spans.length, 0),
     )
     expect(document.querySelectorAll('span.tts-sentence span.tts-sentence')).toHaveLength(0)
+  })
+
+  it('normalises before the pronunciation guard so boundary markers survive', () => {
+    const highlighter = build('<p>他说这ＡＢＣ计划——立刻就能占便宜。</p>')
+    const speechText = highlighter.sentences[0]!.speechText
+
+    expect(speechText).toContain('ABC')
+    expect(speechText).toContain('，立刻')
+
+    const guarded = preparePronunciationText(speechText)
+    expect(guarded).toContain(SEAMLESS_UTTERANCE_RESET)
+    expect(guarded).toContain(WORD_BOUNDARY)
+
+    // Normalising after the guard would strip the markers and silently undo
+    // every whole-word protection, so the guard has to stay last.
+    expect(normalizeSpeechText(guarded)).not.toContain(SEAMLESS_UTTERANCE_RESET)
+    expect(normalizeSpeechText(guarded)).not.toContain(WORD_BOUNDARY)
   })
 
   it('restores the original DOM when destroyed', () => {

@@ -22,6 +22,15 @@ export const UTTERANCE_RESET = '\u2060'
 /** Word-internal synthesis seam joined with a short crossfade, not a pause. */
 export const SEAMLESS_UTTERANCE_RESET = '\u2061'
 
+/**
+ * Pre-word seams must not cut a compound apart. 递给 is registered as a
+ * `after = 0` rule, so it is never split when the character before it makes it
+ * the tail of another word (传递/投递/邮寄/快递/呈递/转递/递交).
+ */
+const SEAMLESS_LEAD_BLOCKED_BEFORE: Readonly<Record<string, string>> = Object.freeze({
+  递给: '传投邮快呈转交',
+})
+
 export interface SeamlessUtteranceResetRule {
   readonly word: string
   readonly after: number
@@ -171,6 +180,42 @@ export function applyUtteranceResets(
   return result
 }
 
+/**
+ * `after = 0` rules split *before* the word. Two guards keep the seam from
+ * cutting a different compound in half: the utterance part before the seam must
+ * hold at least two Han characters, and the character immediately before the
+ * word must not turn it into a longer word (传递给我 is left alone). Punctuation
+ * and U+2060/U+2061 end the part; U+200B does not, because it is a lexicon
+ * boundary rather than an acoustic one.
+ */
+function leadSeamIndex(
+  source: string,
+  offsets: readonly number[],
+  index: number,
+  word: string,
+): number {
+  const position = offsets.indexOf(index)
+  // The seam goes before an existing U+200B so the new part still starts with
+  // the protected word.
+  const insertion = position > 0 && source.slice(offsets[position - 1]!, index) === WORD_BOUNDARY
+    ? offsets[position - 1]!
+    : index
+  const insertPosition = offsets.indexOf(insertion)
+  const before = insertPosition > 0
+    ? source.slice(offsets[insertPosition - 1]!, insertion)
+    : ''
+  const blocked = SEAMLESS_LEAD_BLOCKED_BEFORE[word]
+  if (blocked && before && blocked.includes(before)) return -1
+  let han = 0
+  for (let cursor = insertPosition - 1; cursor >= 0; cursor -= 1) {
+    const char = source.slice(offsets[cursor]!, offsets[cursor + 1] ?? source.length)
+    if (char === WORD_BOUNDARY) continue
+    if (!HAN.test(char)) break
+    han += 1
+  }
+  return han >= 2 ? insertion : -1
+}
+
 /** Splits registered fused words for independent synthesis without a pause. */
 export function applySeamlessUtteranceResets(
   text: string,
@@ -185,13 +230,19 @@ export function applySeamlessUtteranceResets(
     (left, right) => Array.from(right.word).length - Array.from(left.word).length,
   )
   for (const rule of sorted) {
-    if (!rule.word || rule.after <= 0 || rule.after >= Array.from(rule.word).length) continue
+    const wordChars = Array.from(rule.word)
+    if (!rule.word || rule.after < 0 || rule.after >= wordChars.length) continue
     for (const index of offsets) {
       if (source[index] === WORD_BOUNDARY || source[index] === UTTERANCE_RESET || source[index] === SEAMLESS_UTTERANCE_RESET) continue
       if (!source.startsWith(rule.word, index)) continue
       if (covered.some(([start, end]) => index >= start && index < end)) continue
       covered.push([index, index + rule.word.length])
-      const split = index + Array.from(rule.word).slice(0, rule.after).join('').length
+      if (rule.after === 0) {
+        const insertion = leadSeamIndex(source, offsets, index, rule.word)
+        if (insertion >= 0 && source[insertion] !== SEAMLESS_UTTERANCE_RESET) insertions.push(insertion)
+        continue
+      }
+      const split = index + wordChars.slice(0, rule.after).join('').length
       if (source[split] !== SEAMLESS_UTTERANCE_RESET) insertions.push(split)
     }
   }

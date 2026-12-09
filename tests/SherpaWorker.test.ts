@@ -5,6 +5,10 @@ import { createContext, runInContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 
 const source = readFileSync(new URL('../public/workers/sherpa-tts.worker.js', import.meta.url), 'utf8')
+// enhancePcm always pads the result: 40ms of digital zero before the first
+// speech window and 50ms after the last one, at the mock's 22050Hz.
+const PCM_HEAD_PAD = Math.round(22050 * 0.04)
+const PCM_TAIL_PAD = Math.round(22050 * 0.05)
 const encoder = new TextEncoder()
 const BASE_LEXICON = `# Static longest-match fixture
 你 ni3
@@ -28,7 +32,8 @@ const OVERLAY = '重庆 chong2 qing4\n会计 kuai4 ji4\n'
 const PATCHED_LEXICON = `${BASE_LEXICON}${OVERLAY}`
 const TOKEN_SYMBOLS = [
   'ni3', 'hao3', 'xue2', 'hui4', 'ji4', 'kuai4', 'zhong4', 'chong2', 'qing4',
-  'yin2', 'xing2', 'hang2', 'shi4', 'jie4', 'xie4', 'tian1', 'di4', ',', '.', '!', '?', '"',
+  'yin2', 'xing2', 'hang2', 'shi4', 'jie4', 'xie4', 'tian1', 'di4', 'da2', 'le',
+  ',', '.', '!', '?', '"',
 ]
 const TOKENS_TEXT = TOKEN_SYMBOLS.map((symbol, id) => `${symbol} ${id}`).join('\n')
 const MODEL_PARTS = [
@@ -122,6 +127,7 @@ function runtime(options: {
   const self = {
     postMessage: (message: Packet) => messages.push(message),
     onmessage: (_event: { data: Packet }) => {},
+    pinyinPro: undefined as { pinyin: (text: string) => string[] } | undefined,
     Module: vi.fn(async () => module),
     createOfflineTts,
     crypto: {
@@ -200,6 +206,7 @@ function runtime(options: {
     files,
     fs,
     instance,
+    self,
     createOfflineTts: self.createOfflineTts,
     generate,
     generateWithConfig,
@@ -479,6 +486,47 @@ describe('Sherpa worker Matcha frontend', () => {
     },
   )
 
+  it('synthesizes an uncovered Han character from a whitelisted pinyin-pro reading', async () => {
+    const worker = runtime()
+    await ready(worker)
+    worker.self.pinyinPro = {
+      pinyin: (text: string) =>
+        Array.from(text, (char) => (char === '龘' ? 'da2' : 'x')),
+    }
+    worker.send(synth('pinyin-fallback', '你好⁠龘', { frontendVersion: 'matcha-g2p-v1' }))
+    await worker.drain()
+
+    expect(worker.generateWithConfig.mock.calls.map(([input, config]) => [input, config.tokens])).toEqual([
+      ['', [['ni3', 'hao3']]],
+      ['', [['da2']]],
+    ])
+    expect(result(worker, 'pinyin-fallback')).toMatchObject({
+      frontend: 'matcha-g2p-v1',
+      tokenCount: 3,
+    })
+  })
+
+  it('maps a neutral-tone fallback reading onto the base token', () => {
+    const context = pureContext as { self: Record<string, unknown> }
+    context.self.pinyinPro = { pinyin: () => ['le0'] }
+    try {
+      expect(frontend('了')).toMatchObject({ supported: true, tokens: ['le'] })
+    } finally {
+      delete context.self.pinyinPro
+    }
+  })
+
+  it('keeps the request uncovered when pinyin-pro returns no model token', async () => {
+    const worker = runtime()
+    await ready(worker)
+    worker.self.pinyinPro = { pinyin: () => ['bogus9'] }
+    worker.send(synth('pinyin-uncovered', '你好⁠龘', { frontendVersion: 'matcha-g2p-v1' }))
+    await worker.drain()
+
+    expect(worker.generateWithConfig).not.toHaveBeenCalled()
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'error', code: 'uncovered-text' })
+  })
+
   it('falls back the whole request to native number handling', async () => {
     const worker = runtime()
     await ready(worker)
@@ -536,7 +584,7 @@ describe('Sherpa worker Matcha frontend', () => {
       ['你好', undefined],
       ['重庆', undefined],
     ])
-    expect(new Float32Array(result(worker, 'native-parts').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2)
+    expect(new Float32Array(result(worker, 'native-parts').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + (2 + 2646 + 2) + PCM_TAIL_PAD)
   })
 
   it('sends the application G2P as empty text plus a complete token sequence', async () => {
@@ -578,7 +626,7 @@ describe('Sherpa worker Matcha frontend', () => {
       frontend: 'matcha-g2p-v1',
       tokenCount: 4,
     })
-    expect(new Float32Array(result(worker, 'g2p-parts').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2)
+    expect(new Float32Array(result(worker, 'g2p-parts').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + (2 + 2646 + 2) + PCM_TAIL_PAD)
   })
 
   it('pre-converts U+2061 parts and crossfades instead of adding the 120ms gap', async () => {
@@ -594,7 +642,7 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(result(worker, 'g2p-seam')).toMatchObject({
       frontend: 'matcha-g2p-v1', tokenCount: 5,
     })
-    expect(new Float32Array(result(worker, 'g2p-seam').samples as ArrayBuffer)).toHaveLength(3)
+    expect(new Float32Array(result(worker, 'g2p-seam').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + 3 + PCM_TAIL_PAD)
   })
 
   it('keeps punctuation-only reset parts as zero-sample PCM with the 120ms join', async () => {
@@ -608,7 +656,7 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(result(worker, 'empty-reset-part')).toMatchObject({
       frontend: 'matcha-g2p-v1', tokenCount: 2,
     })
-    expect(new Float32Array(result(worker, 'empty-reset-part').samples as ArrayBuffer)).toHaveLength(2646 + 2)
+    expect(new Float32Array(result(worker, 'empty-reset-part').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + (2646 + 2) + PCM_TAIL_PAD)
   })
 
   it.each([undefined, 'matcha-g2p-v1'])(
@@ -628,7 +676,7 @@ describe('Sherpa worker Matcha frontend', () => {
         frontend: 'native-fallback',
         tokenCount: null,
       })
-      expect(new Float32Array(result(worker, 'fallback').samples as ArrayBuffer)).toHaveLength(2 + 2646 + 2)
+      expect(new Float32Array(result(worker, 'fallback').samples as ArrayBuffer)).toHaveLength(PCM_HEAD_PAD + (2 + 2646 + 2) + PCM_TAIL_PAD)
     },
   )
 
@@ -755,5 +803,172 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(worker.generateWithConfig.mock.calls[0]![0]).toBe('你'.repeat(8193))
     expect(worker.generateWithConfig.mock.calls[0]![1]).not.toHaveProperty('tokens')
     expect(result(worker, 'too-many')).toMatchObject({ frontend: 'native-fallback', tokenCount: null })
+  })
+})
+
+describe('enhancePcm', () => {
+  const RATE = 22050
+  const HEAD_PAD = Math.round(RATE * 0.04)
+  const TAIL_PAD = Math.round(RATE * 0.05)
+
+  function silence(ms: number): Float32Array {
+    return new Float32Array(Math.round((RATE * ms) / 1000))
+  }
+
+  function tone(ms: number, amplitude: number): Float32Array {
+    return new Float32Array(Math.round((RATE * ms) / 1000)).fill(amplitude)
+  }
+
+  function concat(...parts: Float32Array[]): Float32Array {
+    const output = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0))
+    let offset = 0
+    for (const part of parts) {
+      output.set(part, offset)
+      offset += part.length
+    }
+    return output
+  }
+
+  function enhance(samples: Float32Array): Float32Array {
+    pureContext.samples = samples
+    pureContext.rate = RATE
+    return runInContext('enhancePcm(samples, rate)', pureContext) as Float32Array
+  }
+
+  it('pads 40ms of digital zero before speech and 50ms after it', () => {
+    const output = enhance(concat(silence(50), tone(100, 0.2), silence(100)))
+
+    expect(output.subarray(0, HEAD_PAD).every((value) => value === 0)).toBe(true)
+    expect(output.subarray(output.length - TAIL_PAD).every((value) => value === 0)).toBe(true)
+    expect(output.subarray(HEAD_PAD, HEAD_PAD + 5).some((value) => Math.abs(value) > 0.05)).toBe(true)
+    expect(output.length).toBeGreaterThan(HEAD_PAD + 100 * RATE / 1000 + TAIL_PAD)
+  })
+
+  it('never fades a speech sample at the clip edge', () => {
+    const output = enhance(concat(silence(20), tone(100, 0.2), silence(20)))
+    const firstSpeech = HEAD_PAD + 1
+
+    expect(output[firstSpeech]).toBeGreaterThan(0.05)
+    expect(output[firstSpeech]).toBe(output[firstSpeech + 1])
+  })
+
+  it('keeps a quiet decay tail that the old 0.0018 threshold cut off', () => {
+    const ramp = new Float32Array(Math.round(RATE * 0.03))
+    for (let i = 0; i < ramp.length; i += 1) {
+      ramp[i] = 0.0015 - (0.001 * i) / (ramp.length - 1)
+    }
+    const input = concat(tone(50, 0.2), ramp)
+    const output = enhance(input)
+    const lastInputSample = output[HEAD_PAD + input.length - 1]!
+
+    // Gain scaling applies, so the final ramp sample only needs to stay above
+    // digital zero instead of the old threshold.
+    expect(Math.abs(lastInputSample)).toBeGreaterThan(0.0002)
+  })
+})
+
+describe('context polyphone readings', () => {
+  const context = createContext({ self: {} as Record<string, unknown>, TextDecoder, TextEncoder })
+  runInContext(source, context)
+
+  function tokens(text: string, lexicon: string, tokensText: string): FrontendResult {
+    context.input = text
+    context.lexicon = lexicon
+    context.tokens = tokensText
+    return runInContext(
+      'matchaTextToTokens(input, createMatchaFrontend(lexicon, tokens))',
+      context,
+    ) as FrontendResult
+  }
+
+  function withToolkit(pinyin: (text: string) => string[], run: () => void): void {
+    ;(context.self as Record<string, unknown>).pinyinPro = { pinyin }
+    try {
+      run()
+    } finally {
+      delete (context.self as Record<string, unknown>).pinyinPro
+    }
+  }
+
+  const SINGLE_CHONGQING = '重 zhong4\n庆 qing4\n'
+  const SINGLE_TOKENS = 'zhong4 1\nqing4 2\nchong2 3\n'
+
+  it('replaces the single-char base reading with the context reading', () => {
+    const windows: string[] = []
+    withToolkit((text) => {
+      windows.push(text)
+      return Array.from(text, (char) => (char === '重' ? 'chong2' : 'qing4'))
+    }, () => {
+      expect(tokens('重庆', SINGLE_CHONGQING, SINGLE_TOKENS))
+        .toEqual({ supported: true, tokens: ['chong2', 'qing4'] })
+    })
+    expect(windows).toEqual(['重庆'])
+  })
+
+  it('keeps a longer lexicon word ahead of the context reading', () => {
+    const pinyin = vi.fn(() => ['chong2'])
+    withToolkit(pinyin, () => {
+      expect(tokens(
+        '重庆',
+        `${SINGLE_CHONGQING}重庆 zhong4 qing4\n`,
+        SINGLE_TOKENS,
+      )).toEqual({ supported: true, tokens: ['zhong4', 'qing4'] })
+    })
+    expect(pinyin).not.toHaveBeenCalled()
+  })
+
+  it('reads the context inside the current segment only', () => {
+    const windows: string[] = []
+    withToolkit((text) => {
+      windows.push(text)
+      if (text.includes('银')) return Array.from(text, (char) => (char === '行' ? 'hang2' : 'yin2'))
+      return Array.from(text, () => 'zhang3')
+    }, () => {
+      expect(tokens(
+        '银行\u200b长',
+        '银 yin2\n行 xing2\n长 chang2\n',
+        'yin2 1\nxing2 2\nhang2 3\nchang2 4\nzhang3 5\n',
+      )).toEqual({ supported: true, tokens: ['yin2', 'hang2', 'zhang3'] })
+    })
+    expect(windows.every((text) => !/[\u200b\u2060\u2061]/.test(text))).toBe(true)
+  })
+
+  it('keeps the lexicon reading when the context reading has no model token', () => {
+    withToolkit(() => ['chong2'], () => {
+      expect(tokens('重庆', SINGLE_CHONGQING, 'zhong4 1\nqing4 2\n'))
+        .toEqual({ supported: true, tokens: ['zhong4', 'qing4'] })
+    })
+  })
+
+  it('leaves the base reading alone when pinyin-pro is unavailable', () => {
+    expect(tokens('重庆', SINGLE_CHONGQING, SINGLE_TOKENS))
+      .toEqual({ supported: true, tokens: ['zhong4', 'qing4'] })
+  })
+
+  it('applies real 一/不 sandhi and heteronym readings from the bundled pinyin-pro', () => {
+    const real = createContext({ self: {} as Record<string, unknown>, TextDecoder, TextEncoder })
+    runInContext(source, real)
+    runInContext(
+      readFileSync(new URL('../public/vendor/pinyin-pro.js', import.meta.url), 'utf8'),
+      real,
+    )
+    ;(real.self as Record<string, unknown>).pinyinPro = runInContext('pinyinPro', real)
+    const lexicon = '重 zhong4\n庆 qing4\n一 yi1\n天 tian1\n不 bu4\n对 dui4\n'
+    const tokensText = [
+      'zhong4', 'qing4', 'chong2', 'yi1', 'yi4', 'tian1', 'bu4', 'bu2', 'dui4',
+    ].map((symbol, id) => `${symbol} ${id}`).join('\n')
+    const read = (text: string) => {
+      real.input = text
+      real.lexicon = lexicon
+      real.tokens = tokensText
+      return runInContext(
+        'matchaTextToTokens(input, createMatchaFrontend(lexicon, tokens))',
+        real,
+      ) as FrontendResult
+    }
+
+    expect(read('重庆')).toEqual({ supported: true, tokens: ['chong2', 'qing4'] })
+    expect(read('一天')).toEqual({ supported: true, tokens: ['yi4', 'tian1'] })
+    expect(read('不对')).toEqual({ supported: true, tokens: ['bu2', 'dui4'] })
   })
 })

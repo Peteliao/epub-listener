@@ -13,14 +13,31 @@
 // Safety model matches scripts/compile-overlay.mjs: default only writes a
 // candidate + JSON report; --apply requires --confirm and zero conflicts.
 // --verify regenerates and compares byte-for-byte with the committed asset.
+import { readFileSync } from 'node:fs'
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { join, resolve, dirname } from 'node:path'
+import ts from 'typescript'
 import {
   ROOT, parseEntries, parseTokens, parseOverlay, TRAINED_NEUTRAL_PHONES,
 } from './lib/reading.mjs'
 
-const { normalizePinyinReading, normalizeOverlayText } = await import('../src/core/tts/pinyinTones.ts')
+// Node < 22.18 cannot import a .ts file (type stripping is flag-gated), so the
+// shared normalisers are transpiled first, exactly like the audit frontend.
+async function loadPinyinTones() {
+  const path = join(ROOT, 'src/core/tts/pinyinTones.ts')
+  const { outputText } = ts.transpileModule(readFileSync(path, 'utf8'), {
+    fileName: path,
+    compilerOptions: {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      removeComments: true,
+    },
+  })
+  return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+}
+
+const { normalizePinyinReading, normalizeOverlayText } = await loadPinyinTones()
 
 const SOURCE = join(ROOT, 'scripts/data/phrase-pinyin-data/pinyin.txt')
 const LICENCE = join(ROOT, 'scripts/data/phrase-pinyin-data/LICENSE')

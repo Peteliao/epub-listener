@@ -44,12 +44,12 @@ describe('2026-11-25 第十一轮朗读反馈', () => {
     expect(preparePronunciationText(once, dynamic)).toBe(once)
   })
 
-  it('第3句在自然逗号处重置谓语，递给不加静音边界', () => {
+  it('第3句在自然逗号处重置谓语，递给走无缝前置分段且不加静音边界', () => {
     const prepared = preparePronunciationText(S3_FULL, ['递给', '笹垣'])
     expect(prepared).toBe(
-      `她涂上薄薄的酱汁，对折，再以咖啡色纸包起来，说声‘好了”，${UTTERANCE_RESET}把饼${WORD_BOUNDARY}递给${WORD_BOUNDARY}笹垣。`,
+      `她涂上薄薄的酱汁，对折，再以咖啡色纸包起来，说声‘好了”，${UTTERANCE_RESET}把饼${SEAMLESS_UTTERANCE_RESET}${WORD_BOUNDARY}递给${WORD_BOUNDARY}笹垣。`,
     )
-    expect(prepared).not.toContain(SEAMLESS_UTTERANCE_RESET)
+    expect(prepared.split(UTTERANCE_RESET)).toHaveLength(2)
     expect(preparePronunciationText(prepared, ['递给', '笹垣'])).toBe(prepared)
   })
 

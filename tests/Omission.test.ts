@@ -211,9 +211,10 @@ describe('omission CI gate', () => {
     // 宜→轻声 must stay visible every run, but must not be hidden by being
     // silently dropped from the case asset.
     expect(result.stdout).toContain('待复听  om-0001')
-    // Eight confirmed cases now each measure full sentences with real WASM;
-    // the 立刻 case (om-0007) pushed the verify run past the old 120s budget.
-  }, 300_000)
+    // Fourteen cases now each measure full sentences with real WASM; under a
+    // full parallel suite the verify run needs well past the old 120s/300s
+    // budgets (om-0007 立刻 plus the om-0013 递给 app segment).
+  }, 600_000)
 
   it('is wired into audit:all as a required gate', async () => {
     const { mkdtemp, readFile, rm } = await import('node:fs/promises')

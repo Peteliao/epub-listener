@@ -214,6 +214,17 @@ describe('normalizeSpeechText', () => {
     expect(normalizeSpeechText('圆周率约等于3.14。')).toBe('圆周率约等于3.14。')
   })
 
+  it('folds full-width letters so the Chinese voice can still cover them', () => {
+    expect(normalizeSpeechText('他说了句“Ｏｋ”。')).toBe('他说了句“Ok”。')
+    expect(normalizeSpeechText('ＡＢＣ公司')).toBe('ABC公司')
+  })
+
+  it('turns dashes into a comma pause instead of letting them be dropped', () => {
+    expect(normalizeSpeechText('他停住了——然后笑了。')).toBe('他停住了，然后笑了。')
+    expect(normalizeSpeechText('那是一段–很长的路')).toBe('那是一段，很长的路')
+    expect(normalizeSpeechText('well—known')).toBe('well—known')
+  })
+
   it('does not rewrite the display text', () => {
     const display = '圆周率是3.14，约等于百分之九十九。'
     expect(normalizeSpeechText(display)).toBe(display)
