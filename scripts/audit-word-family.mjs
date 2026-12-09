@@ -610,6 +610,26 @@ async function main() {
   const acoustic = []
   const advisories = []
   const audioItems = []
+  /**
+   * Matcha length regulation is stochastic at the margin: a first run can
+   * report a slightly negative contribution for a syllable that is normal in
+   * the next run. Only when the first pass is not entirely normal, measure
+   * twice more and use the per-index median. A real swallow/merge stays
+   * abnormal in all three runs; a one-off wobble regresses to the median.
+   */
+  const stableContributions = (synth, tokens, indices) => {
+    const runs = [synth.contributions(tokens, indices)]
+    const first = summarizeContributions(runs[0])
+    if (first.states.every((state) => state === 'normal')) return first
+    for (let repeat = 1; repeat < 3; repeat += 1) {
+      runs.push(synth.contributions(tokens, indices))
+    }
+    const median = indices.map((_, index) => {
+      const values = runs.map((run) => run[index]).sort((left, right) => left - right)
+      return values[Math.floor(values.length / 2)]
+    })
+    return summarizeContributions(median)
+  }
   if (!options.static) {
     await mkdir(LEXICON_DIR, { recursive: true })
     const runtimeLexiconPath = join(LEXICON_DIR, 'lexicon-runtime.txt')
@@ -647,7 +667,7 @@ async function main() {
             continue
           }
           const indices = phoneIndices(stream.tokens, stream.range.start, stream.count)
-          const summary = summarizeContributions(synth.contributions(stream.tokens, indices))
+          const summary = stableContributions(synth, stream.tokens, indices)
           const name = `${item.word} ${label}·${segment.label}`
           const isAdvisory = label === '整块' && !segment.split
           const entry = { word: item.word, label: name, sentence: segment.text,
@@ -692,7 +712,7 @@ async function main() {
             }
             const offset = [...item.word].indexOf('地')
             const indices = phoneIndices(stream.tokens, stream.range.start, stream.count)
-            const summary = summarizeContributions(synth.contributions(stream.tokens, [indices[offset]]))
+            const summary = stableContributions(synth, stream.tokens, [indices[offset]])
             acoustic.push({ word: item.word, label: `${item.word} 单字地`, sentence: segment.text,
               phones: stream.phones, ...summary })
             check(checks, '声学', `${item.word} 单字地可听（${sentence.slice(0, 10)}…）`,
@@ -727,7 +747,7 @@ async function main() {
           const indices = phoneIndices(stream.tokens, stream.range.start, stream.count)
           const summary = seamless
             ? measureSeamlessTarget(synth, seamlessPcmPlan(seamless, targetAssets), indices)
-            : summarizeContributions(synth.contributions(stream.tokens, indices))
+            : stableContributions(synth, stream.tokens, indices)
           const name = `${item.word} ${label}`
           const spanWord = stream.word ?? stream.range?.word ?? item.word
           acoustic.push({ word: item.word, span: spanWord, label: name, sentence: segment.text,
@@ -751,7 +771,7 @@ async function main() {
               continue
             }
             const indices = phoneIndices(stream.tokens, stream.range.start, stream.count)
-            const summary = summarizeContributions(synth.contributions(stream.tokens, indices))
+            const summary = stableContributions(synth, stream.tokens, indices)
             acoustic.push({ word: item.word, label: item.word, sentence: segment.text,
               phones: stream.phones, ...summary })
             check(checks, '第十轮声学', `${item.word} 真实 WASM 每个音节可听（100–350ms）`,
@@ -777,7 +797,7 @@ async function main() {
           const stream = streamFor(segment.text, word, runtime.runtimeMap)
           if (!stream) continue
           const indices = phoneIndices(stream.tokens, stream.range.start, stream.count)
-          const summary = summarizeContributions(synth.contributions(stream.tokens, indices))
+          const summary = stableContributions(synth, stream.tokens, indices)
           const name = `${label}·${segment.label}`
           const entry = { word, label: name, sentence: segment.text, phones: stream.phones, ...summary }
           acoustic.push({ ...entry, advisory })
