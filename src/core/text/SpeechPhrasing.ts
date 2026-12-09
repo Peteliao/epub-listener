@@ -93,10 +93,16 @@ function findWordAt(text: string, index: number): string | null {
  */
 export function planLongClauseBreak(input: string): string {
   const text = String(input)
-  if (!text || text.includes(LONG_CLAUSE_RESET) || ANY_PAUSE.test(text)) return text
-  const chars = Array.from(text)
+  if (!text || text.includes(LONG_CLAUSE_RESET)) return text
+  // A comma/semicolon is a clause boundary, not a reason to skip the whole
+  // sentence: each sub-clause gets its own independent long-clause check.
+  return text.split(/([，,；;])/u).map((part) => planOneClauseBreak(part)).join('')
+}
+
+function planOneClauseBreak(part: string): string {
+  const chars = Array.from(part)
   const totalHan = chars.filter((char) => HAN_CHAR.test(char)).length
-  if (totalHan < LONG_CLAUSE_MIN_CHARS) return text
+  if (totalHan < LONG_CLAUSE_MIN_CHARS) return part
 
   let generic: string | null = null
   for (let index = 0; index < chars.length - 1; index += 1) {
@@ -122,7 +128,7 @@ export function planLongClauseBreak(input: string): string {
     if (DEMONSTRATIVE.test(next)) return split
     if (after >= LONG_CLAUSE_MIN_AFTER && !generic) generic = split
   }
-  return generic ?? text
+  return generic ?? part
 }
 
 /**
@@ -146,7 +152,7 @@ export function planSpeechPhrasing(
   // A clause that already has any pause punctuation is left alone. This keeps
   // the planner from stacking a second pause in an already-phrased sentence and
   // also makes a second pass idempotent: the inserted comma is now a pause.
-  if (ANY_PAUSE.test(text)) return text
+  if (ANY_PAUSE.test(text)) return planLongClauseBreak(text)
 
   const insertions: number[] = []
   let lastBoundary = 0

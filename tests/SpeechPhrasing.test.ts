@@ -29,6 +29,9 @@ describe('C4 长无标点分句短气口', () => {
     expect(planSpeechPhrasing('可惜汤川看穿了此偷梁换柱之法。')).toBe(
       `可惜汤川看穿了${LONG_CLAUSE_RESET}此偷梁换柱之法。`,
     )
+    expect(planSpeechPhrasing('可惜汤川看穿了此偷梁换柱之法，石神因而向警方自首。')).toBe(
+      `可惜汤川看穿了${LONG_CLAUSE_RESET}此偷梁换柱之法，石神因而向警方自首。`,
+    )
   })
 
   it('泛化到之/其/该和四字短语，不硬编码单个字', () => {

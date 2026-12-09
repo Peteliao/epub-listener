@@ -165,6 +165,17 @@ describe('buildSpeechUnits', () => {
     ])
   })
 
+  it('keeps a quoted question and its attribution in one unit with a dialogue gap', () => {
+    const units = buildSpeechUnits([
+      sentence('“怎么了？”', false, true),
+      sentence('草薙问岸谷。'),
+    ])
+    expect(units).toHaveLength(1)
+    expect(units[0]).toMatchObject({ start: 0, end: 1, dialogue: true })
+    expect(units[0]!.text).toBe('“怎么了？”草薙问岸谷。')
+    expect(units[0]!.speechText).toBe(`“怎么了？”${DIALOGUE_RESET}草薙问岸谷。`)
+  })
+
   it('returns one unit per sentence when grouping is disabled', () => {
     const units = buildSpeechUnits(
       [sentence('第一句。'), sentence('第二句。')],

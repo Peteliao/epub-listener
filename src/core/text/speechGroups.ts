@@ -94,6 +94,10 @@ const CLOSERS = /[”’」』）】》〉"']+$/u
 const CLOSER_CHARS = new Set(Array.from('”’」』）】》〉〕］｝"\')]}'))
 const STRONG_TERMINAL = /[？?！!…]/
 const READABLE = /[\p{L}\p{N}]/u
+// A quoted question/exclamation immediately followed by a short attribution
+// ("草薙问岸谷。") must stay in one worker request with a U+2062 short gap.
+const STRONG_DIALOGUE_END = /[？?！!…][”’」』）】》〉"']+$/u
+const DIALOGUE_ATTRIBUTION = /^[^。！？!?]{0,8}(?:问|说道|说|道|喊|叫|答)/u
 
 /**
  * U+2062 asks the worker to split one grouped `speechText` into independent
@@ -170,6 +174,34 @@ export function buildSpeechUnits(
     const start = index
     let end = index
     let chars = countChars(sentences[index]!.speechText)
+
+    // Highlighter correctly splits dialogue from narration for highlighting,
+    // but `问/说`-style attribution belongs to the same short exchange. Keep
+    // one playback unit and let markDialogueBreaks() insert U+2062 so the
+    // worker synthesizes the two halves independently with a 40–80ms gap.
+    if (
+      enabled &&
+      index + 1 < sentences.length &&
+      sentences[index]!.dialogue &&
+      !sentences[index + 1]!.dialogue &&
+      STRONG_DIALOGUE_END.test(sentences[index]!.speechText.trimEnd()) &&
+      DIALOGUE_ATTRIBUTION.test(sentences[index + 1]!.speechText)
+    ) {
+      const pair = [sentences[index]!, sentences[index + 1]!]
+      units.push({
+        start: index,
+        end: index + 1,
+        text: joinSentenceText(pair.map((sentence) => sentence.text)),
+        speechText: markDialogueBreaks(joinSentenceText(
+          pair.map((sentence) => sentence.speechText),
+        )),
+        paragraphEnd: sentences[index + 1]!.paragraphEnd,
+        dialogue: true,
+        terminal: sentenceTerminal(sentences[index + 1]!.speechText),
+      })
+      index += 2
+      continue
+    }
 
     if (enabled) {
       while (
