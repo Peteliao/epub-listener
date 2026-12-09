@@ -21,6 +21,7 @@
     "lab:melo-smoke": "node tests/browser/run-ab.mjs --melo-smoke",
     "lab:diagnose": "vite --host 127.0.0.1 --port 5288 --strictPort --open /tests/browser/tts-diagnose.html",
     "lab:diagnose:check": "node tests/browser/run-ab.mjs --diagnose",
+    "lab:integrity": "node scripts/shanlan-audio-integrity.mjs",
     "lab:stats": "node scripts/ab-stats.mjs",
     "reports:overlay": "node scripts/reports-to-overlay.mjs",
     "scan:risks": "node scripts/scan-pronunciation-risks.mjs",
