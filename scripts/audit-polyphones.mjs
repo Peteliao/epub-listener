@@ -761,6 +761,13 @@ async function main() {
   audit.structure.push(...parsed.structure)
   printD1(audit)
 
+  if (flags.has('--token-golden')) {
+    const { runTokenGoldenAudit } = await import('./audit-token-golden.mjs')
+    const tokenGolden = await runTokenGoldenAudit()
+    console.log(`\nToken 黄金门禁：${tokenGolden.caseCount} 条 / ${tokenGolden.pointCount} 个读音点 / 错误 ${tokenGolden.errors.length + tokenGolden.mismatches.length} 处`)
+    if (tokenGolden.errors.length || tokenGolden.mismatches.length) process.exitCode = 1
+  }
+
   if (overlayOnly) return
   const effective = new Map(lexicon)
   for (const [word, entry] of parsed.entries) effective.set(word, entry.reading)

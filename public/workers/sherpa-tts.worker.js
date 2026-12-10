@@ -829,15 +829,58 @@ function whitelistedReading(reading, frontend) {
   return null
 }
 
+// U+200B is a word-boundary protection barrier, U+2060 opens a fresh
+// utterance and U+2061 is a seamless join: none of them may contribute
+// context. U+2062/U+2063 are acoustic breaths only, so lexicon lookup and
+// pinyin context may read straight through them while the audio layer keeps
+// the pause.
+const HARD_BOUNDARIES = new Set([
+  WORD_JOINER, UTTERANCE_RESET, SEAMLESS_UTTERANCE_RESET,
+])
+const SOFT_BOUNDARIES = new Set([DIALOGUE_RESET, LONG_CLAUSE_RESET])
+
+function contextWindow(chars, index) {
+  const left = []
+  for (let cursor = index - 1; cursor >= 0 && left.length < FALLBACK_CONTEXT_CHARS; cursor -= 1) {
+    const char = chars[cursor]
+    if (HARD_BOUNDARIES.has(char)) break
+    if (SOFT_BOUNDARIES.has(char)) continue
+    left.unshift(char)
+  }
+  const right = []
+  for (let cursor = index + 1; cursor < chars.length && right.length < FALLBACK_CONTEXT_CHARS; cursor += 1) {
+    const char = chars[cursor]
+    if (HARD_BOUNDARIES.has(char)) break
+    if (SOFT_BOUNDARIES.has(char)) continue
+    right.push(char)
+  }
+  return { text: [...left, chars[index], ...right].join(''), target: left.length }
+}
+
+function logicalWordCandidates(chars, index, maxLength) {
+  const candidates = []
+  let cursor = index
+  while (cursor < chars.length && candidates.length < maxLength) {
+    const char = chars[cursor]
+    if (HARD_BOUNDARIES.has(char)) break
+    if (SOFT_BOUNDARIES.has(char)) {
+      cursor += 1
+      continue
+    }
+    candidates.push({ char, end: cursor + 1 })
+    cursor += 1
+  }
+  return candidates
+}
+
 function fallbackHanTokens(chars, index, frontend) {
   if (!HAN_CHAR.test(chars[index])) return null
   const toolkit = pinyinToolkit()
   if (!toolkit) return null
-  const from = Math.max(0, index - FALLBACK_CONTEXT_CHARS)
-  const to = Math.min(chars.length, index + FALLBACK_CONTEXT_CHARS + 1)
+  const window = contextWindow(chars, index)
   let readings
   try {
-    readings = toolkit.pinyin(chars.slice(from, to).join(''), {
+    readings = toolkit.pinyin(window.text, {
       type: 'array',
       toneType: 'num',
       v: true,
@@ -845,7 +888,7 @@ function fallbackHanTokens(chars, index, frontend) {
   } catch {
     return null
   }
-  const reading = readings && readings[index - from]
+  const reading = readings && readings[window.target]
   if (!reading || reading === chars[index]) return null
   return whitelistedReading(reading, frontend)
 }
@@ -856,23 +899,15 @@ function fallbackHanTokens(chars, index, frontend) {
 // a reading is only used when the model has a token for it. 地 stays out on
 // purpose: the book overlay knows adverbial 地 better than pinyin-pro.
 const CONTEXT_POLYPHONES = new Set(Array.from('了着得长重行乐处还发觉为好数调降盛一不'))
-const CONTEXT_BOUNDARY = new Set([
-  WORD_JOINER, UTTERANCE_RESET, DIALOGUE_RESET, LONG_CLAUSE_RESET,
-  SEAMLESS_UTTERANCE_RESET,
-])
 
 function contextPolyphoneTokens(chars, index, frontend) {
   if (!CONTEXT_POLYPHONES.has(chars[index])) return null
   const toolkit = pinyinToolkit()
   if (!toolkit) return null
-  // Stay inside the current segment: a boundary marker starts a fresh lookup.
-  let from = index
-  let to = index + 1
-  while (from > 0 && index - from < FALLBACK_CONTEXT_CHARS && !CONTEXT_BOUNDARY.has(chars[from - 1])) from -= 1
-  while (to < chars.length && to - index <= FALLBACK_CONTEXT_CHARS && !CONTEXT_BOUNDARY.has(chars[to])) to += 1
+  const window = contextWindow(chars, index)
   let readings
   try {
-    readings = toolkit.pinyin(chars.slice(from, to).join(''), {
+    readings = toolkit.pinyin(window.text, {
       type: 'array',
       toneType: 'num',
       v: true,
@@ -880,12 +915,13 @@ function contextPolyphoneTokens(chars, index, frontend) {
   } catch {
     return null
   }
-  return whitelistedReading(readings && readings[index - from], frontend)
+  return whitelistedReading(readings && readings[window.target], frontend)
 }
 
 /**
- * Longest-match only. U+200B/U+2060 force a fresh lookup; punctuation is mapped
- * or dropped. Any uncovered Han, letter, number or mark makes the whole result
+ * Longest-match only. U+200B/U+2060/U+2061 force a fresh lookup; U+2062/U+2063
+ * are transparent to lookup but keep their acoustic pause. Punctuation is
+ * mapped or dropped. Any uncovered Han, letter, number or mark makes the whole result
  * unsupported so synthesize() can retry the complete request as native text,
  * unless a Han character gets a whitelisted pinyin-pro reading.
  * Coverage-only scans ignore native-managed non-Han text and punctuation.
@@ -911,6 +947,10 @@ function matchaTextToTokens(text, frontend, options = {}) {
     let index = start
     while (index < end) {
       const char = chars[index]
+      if (SOFT_BOUNDARIES.has(char)) {
+        index += 1
+        continue
+      }
       const punctuation = MATCHA_PUNCTUATION[char]
       if (punctuation) {
         if (!coverageOnly) {
@@ -938,22 +978,23 @@ function matchaTextToTokens(text, frontend, options = {}) {
         continue
       }
 
-      let matchedLength = 0
+      const candidates = logicalWordCandidates(chars, index, frontend.maxWordLength)
+      let word = ''
+      let wordEnd = index
       let phones = null
-      for (
-        let length = Math.min(frontend.maxWordLength, end - index);
-        length >= 1;
-        length -= 1
-      ) {
-        const candidate = chars.slice(index, index + length).join('')
-        const reading = frontend.entries.get(candidate)
+      let invalidEntry = false
+      for (let length = candidates.length; length >= 1; length -= 1) {
+        word = candidates.slice(0, length).map((item) => item.char).join('')
+        wordEnd = candidates[length - 1].end
+        const reading = frontend.entries.get(word)
         if (reading === undefined) continue
-        matchedLength = length
+        if (reading === null) invalidEntry = true
         phones = reading
         break
       }
+      let matchedLength = wordEnd - index
       if (!phones) {
-        if (matchedLength > 0) return unsupported('invalid-lexicon-entry', index)
+        if (invalidEntry) return unsupported('invalid-lexicon-entry', index)
         if (coverageOnly && !HAN_CHAR.test(char)) {
           index += 1
           continue
@@ -966,7 +1007,7 @@ function matchaTextToTokens(text, frontend, options = {}) {
         }
         matchedLength = 1
         phones = fallback
-      } else if (matchedLength === 1 && !coverageOnly) {
+      } else if (Array.from(word).length === 1 && !coverageOnly) {
         // A single-character lexicon hit is only the base reading of a
         // polyphone; let the surrounding word decide when pinyin-pro knows it.
         const contextual = contextPolyphoneTokens(chars, index, frontend)
@@ -985,10 +1026,7 @@ function matchaTextToTokens(text, frontend, options = {}) {
 
   let rangeStart = 0
   for (let index = 0; index < chars.length; index += 1) {
-    const char = chars[index]
-    if (char !== WORD_JOINER && char !== UTTERANCE_RESET
-      && char !== DIALOGUE_RESET && char !== LONG_CLAUSE_RESET
-      && char !== SEAMLESS_UTTERANCE_RESET) continue
+    if (!HARD_BOUNDARIES.has(chars[index])) continue
     const failure = appendRange(rangeStart, index)
     if (failure) return failure
     rangeStart = index + 1

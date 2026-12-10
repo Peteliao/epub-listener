@@ -87,6 +87,11 @@ async function main() {
       required: true,
     },
     {
+      name: '长上下文 Token 黄金门禁',
+      args: ['scripts/audit-token-golden.mjs'],
+      required: true,
+    },
+    {
       name: '覆盖表格式与音素',
       args: ['scripts/audit-polyphones.mjs', '--overlay-only'],
       required: true,

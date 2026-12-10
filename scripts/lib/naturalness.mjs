@@ -1,4 +1,6 @@
 // Pure C2/C4 experiment protocol. No WASM, filesystem, clock, or randomness.
+import { HARD_BOUNDARIES, SOFT_BOUNDARIES, resolveWorkerPhones } from './workerG2p.mjs'
+
 export const NATURALNESS_PROTOCOL = 'naturalness-v1'
 export const DEFAULT_SYNTH_CONFIG = Object.freeze({
   noiseScale: 0.667,
@@ -78,35 +80,10 @@ export function runtimeEngineText(text) {
   )
 }
 
-function longestMatchSpans(text, entries) {
-  let maxLength = 1
-  for (const word of entries.keys()) {
-    maxLength = Math.max(maxLength, Array.from(word).length)
-  }
-  const chars = Array.from(text)
-  const spans = []
-  let index = 0
-  while (index < chars.length) {
-    let matched = ''
-    for (let length = Math.min(maxLength, chars.length - index); length >= 1; length -= 1) {
-      const candidate = chars.slice(index, index + length).join('')
-      if (entries.has(candidate)) {
-        matched = candidate
-        break
-      }
-    }
-    const word = matched || chars[index]
-    spans.push({ word, start: index, end: index + Array.from(word).length })
-    index = spans[spans.length - 1].end
-  }
-  return spans
-}
-
 /**
- * Mirror the Matcha Chinese lexicon front end for these Han-only samples:
- * longest lexicon match, punctuation replacement, OOV punctuation skipped.
- * Unlike fusionRisk.mjs's historical ASCII table, commas/enumeration marks/colons
- * become comma, while full-width and ASCII semicolons emit no token.
+ * Mirror the production Matcha G2P front end: worker-equivalent longest match,
+ * pinyin-pro context fallback, punctuation replacement, OOV punctuation skipped.
+ * U+2062/U+2063 are transparent to lookup, hard boundaries are not.
  * Every emitted token is checked against the real tokens.txt inventory.
  */
 export function buildTokenStream(text, entries, tokenInventory, options = {}) {
@@ -115,41 +92,70 @@ export function buildTokenStream(text, entries, tokenInventory, options = {}) {
   const ranges = []
   const omitted = []
   const source = String(text)
-  for (const span of longestMatchSpans(source, entries)) {
+  const chars = Array.from(source)
+  let maxLength = 1
+  for (const word of entries.keys()) {
+    maxLength = Math.max(maxLength, Array.from(word).length)
+  }
+
+  let index = 0
+  while (index < chars.length) {
+    const char = chars[index]
+    const charStart = index
+    let rangeWord = char
+    let rangeCharOffsets = [charStart]
     const start = tokens.length
-    const char = span.word
-    const reading = entries.get(char)
-    if (reading) {
-      for (const phone of reading.split(/\s+/).filter(Boolean)) tokens.push(phone)
-    } else if (char === '…') {
+    if (HARD_BOUNDARIES.has(char) || SOFT_BOUNDARIES.has(char)) {
+      omitted.push({ text: char, charOffset: index, reason: 'word-boundary-no-token' })
+      index += 1
+      continue
+    }
+    if (char === '…') {
       tokens.push('.', '.', '.')
+      index += 1
     } else if (char === '；' || char === ';') {
-      omitted.push({ text: char, charOffset: span.start, reason: 'sentence-boundary-no-token' })
-    } else if (char === '\u200b' || char === '\u2060' || char === '\u2061'
-      || char === '\u2062' || char === '\u2063') {
-      omitted.push({ text: char, charOffset: span.start, reason: 'word-boundary-no-token' })
+      omitted.push({ text: char, charOffset: index, reason: 'sentence-boundary-no-token' })
+      index += 1
     } else if (Object.hasOwn(RUNTIME_PUNCTUATION, char)) {
       if (SHORT_QUESTION_PUNCTUATION.test(char)
         && tokens[tokens.length - 1] !== SILENCE_TOKEN) {
-        const spokenPrefix = source.slice(0, span.start)
+        const spokenPrefix = source.slice(0, index)
           .replace(/[^\p{Script=Han}]/gu, '')
         if (SHORT_QUESTION_PHRASE.test(spokenPrefix)) tokens.push(SILENCE_TOKEN)
       }
       tokens.push(RUNTIME_PUNCTUATION[char])
+      index += 1
     } else if (OOV_PUNCTUATION.test(char)) {
-      omitted.push({ text: char, charOffset: span.start, reason: 'runtime-oov-skipped' })
+      omitted.push({ text: char, charOffset: index, reason: 'runtime-oov-skipped' })
+      index += 1
     } else if (options.allowNativeManagedText && NATIVE_MANAGED_TEXT.test(char) && !HAN.test(char)) {
-      omitted.push({ text: char, charOffset: span.start, reason: 'native-managed-text' })
-    } else if (!/\s/u.test(char)) {
-      throw new Error(`无词典或标点规则，拒绝静默丢弃：${JSON.stringify(char)} @ ${span.start}`)
+      omitted.push({ text: char, charOffset: index, reason: 'native-managed-text' })
+      index += 1
+    } else if (/\s/u.test(char)) {
+      index += 1
+      continue
+    } else {
+      const resolved = resolveWorkerPhones({
+        chars, index, entries, tokens: inventory, maxLength,
+        coverageOnly: options.coverageOnly === true,
+      })
+      if (!resolved) {
+        throw new Error(`无词典或标点规则，拒绝静默丢弃：${JSON.stringify(char)} @ ${index}`)
+      }
+      for (const phone of resolved.phones) tokens.push(phone)
+      rangeWord = resolved.word
+      rangeCharOffsets = resolved.charOffsets
+      index = resolved.end
     }
     if (tokens.length > start) {
       ranges.push({
-        word: char,
+        word: rangeWord,
         start,
         end: tokens.length,
-        charOffset: span.start,
-        endCharOffset: span.end,
+        charOffset: charStart,
+        endCharOffset: index,
+        charOffsets: rangeCharOffsets,
+        phones: tokens.slice(start, tokens.length),
       })
     }
   }

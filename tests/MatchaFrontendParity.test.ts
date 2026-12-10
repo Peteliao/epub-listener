@@ -8,7 +8,8 @@ import { MATCHA_FRONTEND_CASES, MATCHA_FRONTEND_PROTOCOL, planMatchaFrontendCase
 
 interface MatchaFrontendInput {
   id: string
-  nativeTokens: string[]
+  nativeTokens: string[] | null
+  workerTokens?: string[]
 }
 
 interface MatchaFrontendCase {
@@ -57,7 +58,7 @@ describe('Matcha default frontend parity', () => {
   it('matches frozen native tokens for supported production text', async () => {
     const { report } = await fixture()
     expect(validateMatchaFrontendReport(report)).toEqual([])
-    expect(report.cases.filter((row) => row.decision === 'g2p')).toHaveLength(11)
+    expect(report.cases.filter((row) => row.decision === 'g2p')).toHaveLength(16)
     expect(report.cases.filter((row) => row.decision === 'native-fallback')).toHaveLength(3)
     expect(report.cases.filter((row) => row.decision === 'reject')).toHaveLength(1)
   })
@@ -77,7 +78,13 @@ describe('Matcha default frontend parity', () => {
     const { cases } = await fixture()
     expect(cases.find((row) => row.id === 'tone-sandhi-yi')?.tokens).toEqual(['yi2', 'ge4', 'ren2', '.'])
     expect(cases.find((row) => row.id === 'tone-sandhi-bu')?.tokens).toEqual([
-      'bu4', 'qu4', 'chong2', 'qing4', '.',
+      'bu2', 'qu4', 'chong2', 'qing4', '.',
+    ])
+    expect(cases.find((row) => row.id === 'worker-sandhi-yi')?.tokens).toEqual([
+      'kan4', 'kan4', 'yi', 'kan4', '.',
+    ])
+    expect(cases.find((row) => row.id === 'worker-bu4-fixed')?.tokens).toEqual([
+      'cha4', 'bu4', 'duo1', '.',
     ])
     expect(cases.find((row) => row.id === 'punctuation')?.tokens).toEqual([
       'ni2', 'hao3', ',', 'shi4', 'jie4', '!', 'zai4', 'jian4',
@@ -115,6 +122,15 @@ describe('Matcha default frontend parity', () => {
       'word-boundary-no-token',
       'runtime-oov-skipped',
     ]))
+    expect(cases.find((row) => row.id === 'worker-soft-anchor')?.tokens).toEqual([
+      'hao2', 'jiu3', '.',
+    ])
+    expect(cases.find((row) => row.id === 'worker-soft-dialogue')?.tokens).toEqual([
+      'liao2', 'jie3', 'qing2', 'kuang4', '.',
+    ])
+    expect(cases.find((row) => row.id === 'hard-word-boundary')?.tokens).toEqual([
+      'hen3', 'hao3', '.',
+    ])
   })
 
   it('hard-fails uncovered Han rather than routing it through native silent loss', async () => {
@@ -139,7 +155,7 @@ describe('Matcha default frontend parity', () => {
       if (row.decision !== 'reject') {
         row.nativeComparison = {
           captured: true,
-          tokens: MATCHA_FRONTEND_CASES.find((item: MatchaFrontendInput) => item.id === row.id)!.nativeTokens,
+          tokens: MATCHA_FRONTEND_CASES.find((item: MatchaFrontendInput) => item.id === row.id)!.nativeTokens ?? [],
         }
       }
     }

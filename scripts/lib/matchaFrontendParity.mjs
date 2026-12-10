@@ -56,7 +56,55 @@ export const MATCHA_FRONTEND_CASES = Object.freeze([
     source: 'prepared',
     input: '不去重庆。',
     expectedDecision: 'g2p',
+    // The worker's pinyin-pro context resolves bu2; the old native snapshot
+    // was bu4. workerTokens is authoritative for --verify.
     nativeTokens: ['bu4', 'qu4', 'chong2', 'qing4', '.'],
+    workerTokens: ['bu2', 'qu4', 'chong2', 'qing4', '.'],
+  },
+  {
+    id: 'worker-sandhi-yi',
+    label: '“看一看”轻声一（worker 对齐）',
+    source: 'direct',
+    input: '看看一看。',
+    expectedDecision: 'g2p',
+    nativeTokens: null,
+    workerTokens: ['kan4', 'kan4', 'yi', 'kan4', '.'],
+  },
+  {
+    id: 'worker-soft-anchor',
+    label: 'U+2063 声口气口可跨词法锚定',
+    source: 'direct',
+    input: '好\u2063久。',
+    expectedDecision: 'g2p',
+    nativeTokens: null,
+    workerTokens: ['hao2', 'jiu3', '.'],
+  },
+  {
+    id: 'worker-soft-dialogue',
+    label: 'U+2062 对话气口可跨词法锚定',
+    source: 'direct',
+    input: '了\u2062解情况。',
+    expectedDecision: 'g2p',
+    nativeTokens: null,
+    workerTokens: ['liao2', 'jie3', 'qing2', 'kuang4', '.'],
+  },
+  {
+    id: 'hard-word-boundary',
+    label: 'U+200B 词界屏障禁止跨词法',
+    source: 'direct',
+    input: '很\u200b好。',
+    expectedDecision: 'g2p',
+    nativeTokens: null,
+    workerTokens: ['hen3', 'hao3', '.'],
+  },
+  {
+    id: 'worker-bu4-fixed',
+    label: '“差不多”维持 bu4',
+    source: 'direct',
+    input: '差不多。',
+    expectedDecision: 'g2p',
+    nativeTokens: null,
+    workerTokens: ['cha4', 'bu4', 'duo1', '.'],
   },
   {
     id: 'punctuation',
@@ -208,7 +256,10 @@ export function validateMatchaFrontendReport(report, { requireNative = false } =
       errors.push(`${item.id}：存在未分类的字符丢弃`)
     }
     if (item.expectedDecision === 'g2p') {
-      if (!sameTokens(row.tokens, item.nativeTokens)) errors.push(`${item.id}：G2P token 与原生快照不一致`)
+      const expectedWorkerTokens = item.workerTokens ?? item.nativeTokens
+      if (!sameTokens(row.tokens, expectedWorkerTokens)) {
+        errors.push(`${item.id}：G2P token 与生产 worker 不一致`)
+      }
       if (row.nativeManaged?.length) errors.push(`${item.id}：G2P 案例不得含原生托管文本`)
       if (row.coverage?.ok !== true) errors.push(`${item.id}：汉字覆盖不完整`)
     } else if (item.expectedDecision === 'native-fallback') {
@@ -220,7 +271,7 @@ export function validateMatchaFrontendReport(report, { requireNative = false } =
     } else if (!row.error?.includes(item.expectedError)) {
       errors.push(`${item.id}：未覆盖汉字未硬失败`)
     }
-    if (requireNative && item.expectedDecision !== 'reject') {
+    if (requireNative && item.expectedDecision !== 'reject' && item.nativeTokens) {
       const native = row.nativeComparison
       if (!native?.captured || !sameTokens(native.tokens, item.nativeTokens)) {
         errors.push(`${item.id}：实时原生 token 与冻结快照不一致`)
@@ -236,8 +287,9 @@ export function renderMatchaFrontendSummary(report) {
     `- 协议：${report.protocol}`,
     `- 模式：${report.mode}`,
     '- 支持的中文 Matcha 请求默认走完整 token 直输；数字/拉丁片段整句回退，未覆盖汉字硬失败。',
-    '- token 一致只证明模型输入一致，不替代真人听感验收。', '',
-    '| 案例 | 决策 | 字符覆盖/回退证据 | 原生 token |',
+    '- token 一致只证明模型输入一致，不替代真人听感验收。',
+    '- --verify 的期望 token 以生产 worker 为准；nativeTokens 仅用于实时原生探针。', '',
+    '| 案例 | 决策 | 字符覆盖/回退证据 | token 来源 |',
     '| --- | --- | --- | --- |',
   ]
   for (const row of report.cases) {

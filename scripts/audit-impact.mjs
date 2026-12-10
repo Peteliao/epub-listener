@@ -15,12 +15,14 @@ function parseArgs(argv) {
   const options = {
     overlay: null,
     corpora: [],
+    golden: null,
     out: DEFAULT_OUT,
     limit: 0,
     failOnUnexpected: false,
   }
   for (const arg of argv) {
     if (arg.startsWith('--overlay=')) options.overlay = resolve(ROOT, arg.slice(10))
+    else if (arg.startsWith('--golden=')) options.golden = resolve(ROOT, arg.slice(9))
     else if (arg.startsWith('--corpus=')) options.corpora.push(arg.slice(9))
     else if (arg.startsWith('--out=')) options.out = resolve(ROOT, arg.slice(6))
     else if (arg.startsWith('--limit-sentences=')) options.limit = numberOption(arg, 0)
@@ -30,7 +32,7 @@ function parseArgs(argv) {
       process.exit(0)
     }
   }
-  options.defaultCorpora = !options.corpora.length
+  options.defaultCorpora = !options.corpora.length && !options.golden
   if (options.defaultCorpora) options.corpora = DEFAULT_CORPORA
   return options
 }
@@ -45,6 +47,7 @@ function printHelp() {
 
 比较「当前有效词典」与「应用候选行之后」的逐字读音，报出所有变化位置：
   --overlay=<file>        必需，候选覆盖表文本（词 音素，可含 # 注释）
+  --golden=<file>         用 Token 黄金集的 text 字段作为语料（推荐，毫秒级）
   --corpus=<file>         语料，可重复；默认 scripts/out/ming.txt 或 sample.epub
   --out=<file>            JSON 报告（默认 scripts/out/pronunciation-impact.json）
   --limit-sentences=N     只扫描前 N 句
@@ -72,6 +75,20 @@ async function main() {
   }
 
   const corpora = []
+  if (options.golden) {
+    const lines = (await readFile(options.golden, 'utf8')).split(/\r?\n/)
+    const texts = lines
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#'))
+      .map((line) => JSON.parse(line).text)
+      .filter((text) => typeof text === 'string' && text.trim())
+    corpora.push({
+      path: options.golden,
+      sections: texts.length,
+      chars: texts.reduce((sum, text) => sum + Array.from(text).length, 0),
+      text: texts.join('\n'),
+    })
+  }
   for (const path of options.corpora) {
     try {
       const corpus = await loadCorpus(resolve(ROOT, path))

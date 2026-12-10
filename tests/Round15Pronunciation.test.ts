@@ -194,7 +194,9 @@ describe('2026-11-29 第十五轮：多书词族发音回归', () => {
     await expectPhones('在行动上', ['zai4', 'xing2', 'dong4'])
     await expectPhones('在执行任务', ['zai4', 'zhi2', 'xing2'])
     await expectPhones('她无声地和他坐在一起', ['de', 'he2', 'ta1'])
-    await expectPhones('一道长长的沟槽', ['yi1', 'dao4', 'chang2', 'chang2'])
+    // The audit mirror now follows the production worker's pinyin-pro context:
+    // 一 before a fourth tone is yi2, even inside this protected phrase.
+    await expectPhones('一道长长的沟槽', ['yi2', 'dao4', 'chang2', 'chang2'])
   })
 
   it('和+一 与 指示词+只 的歧义家族保留两种语义', async () => {
