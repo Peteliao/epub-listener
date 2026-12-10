@@ -8,11 +8,13 @@ public/models/**/*.json text eol=lf
 public/models/manifest.json text eol=lf
 
 # Worker runtimes are sha256-pinned in the manifest (glue/apiSha256,
-# hojo voices/tok). Never let a Windows checkout rewrite their line endings;
-# .wasm/.onnx stay binary and are excluded by matching extensions only.
+# hojo voices/tok). Never let a Windows checkout rewrite their line endings.
 public/sherpa/runtime/** text eol=lf
-public/hojo/runtime/**/*.js text eol=lf
-public/hojo/runtime/**/*.mjs text eol=lf
+public/hojo/runtime/** text eol=lf
+# The wasm blobs are hashed byte-for-byte too, so they must stay binary:
+# a text attribute would let a re-add normalize their CRLF byte pairs away.
+public/hojo/runtime/**/*.wasm binary
+public/sherpa/runtime/**/*.wasm binary
 
 # Every manifest / sha256 sidecar participates in byte-for-byte verification.
 # Keep them LF even on core.autocrlf=true checkouts.
