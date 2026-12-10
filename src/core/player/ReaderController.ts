@@ -234,6 +234,10 @@ export class ReaderController {
   private prewarmTimer: number | null = null
   private prewarmStarted = false
   private batch: ActiveBatch | null = null
+  private leadStartPending = false
+  private transientUnits: SpeechUnit[] = []
+  private leadStartAt: number | null = null
+  private leadChars = 0
   private interruptRestarts = 0
   /** The next playback comes from a restart and must not renew the budget. */
   private restarting = false
@@ -334,6 +338,7 @@ export class ReaderController {
     const changed = this.bookLexicon.setLiveOverlay(overlay, hash)
     if (!changed) return false
     if (this.aiSpeech.initialized) {
+      this.clearTransientUnits()
       this.releaseAiRuntime()
       if (this.isPlaying) this.speakCurrent()
     }
@@ -911,6 +916,9 @@ export class ReaderController {
     this.isPlaying = true
     this.isLoading = true
     this.enableWakeLock()
+    this.clearTransientUnits()
+    this.leadStartPending = true
+    this.cancelStalePreloads()
     this.emitState()
     this.speakCurrent()
   }
@@ -937,6 +945,8 @@ export class ReaderController {
     this.clearChunkGap()
     this.resetActivePlan()
     this.batch = null
+    this.clearTransientUnits()
+    this.leadStartPending = false
     this.interruptRestarts = 0
     this.restarting = false
     this.clearHealthTimer()
@@ -1008,12 +1018,15 @@ export class ReaderController {
 
     const target = clamp(index, 0, this.sentenceCount - 1)
     if (this.isPlaying && this.seekInsideBatch(target)) return
+    this.clearTransientUnits()
     this.setPositionFromSentence(target)
     this.clearSentenceGap()
     this.clearChunkGap()
     this.resetActivePlan()
 
     if (this.isPlaying) {
+      this.leadStartPending = true
+      this.cancelStalePreloads()
       this.speakCurrent()
       return
     }
@@ -1096,6 +1109,8 @@ export class ReaderController {
     this.clearChunkGap()
     this.clearHealthTimer()
     this.batch = null
+    this.clearTransientUnits()
+    this.leadStartPending = false
     if (this.prewarmTimer !== null) {
       window.clearTimeout(this.prewarmTimer)
       this.prewarmTimer = null
@@ -1158,6 +1173,7 @@ export class ReaderController {
     this.playbackGeneration += 1
     this.clearSentenceGap()
     this.clearChunkGap()
+    this.clearTransientUnits()
     this.resetActivePlan()
     this.speech.cancel()
     this.aiSpeech.cancel()
@@ -1220,6 +1236,9 @@ export class ReaderController {
           return false
         }
 
+        this.clearTransientUnits()
+        this.leadStartPending = true
+        this.cancelStalePreloads()
         this.speakCurrent()
       } else {
         this.isLoading = false
@@ -1280,6 +1299,7 @@ export class ReaderController {
   }
 
   private rebuildUnits(): void {
+    this.clearTransientUnits()
     this.units = buildSpeechUnits(this.highlighter?.sentences ?? [], {
       enabled: this.settings.groupSentences,
       // A slower device gets shorter utterances on the next chapter, using the
@@ -1322,12 +1342,120 @@ export class ReaderController {
   }
 
   private unitPosition(): number {
-    return this.units.findIndex((unit) => unit.start === this.sentenceIndex)
+    const exact = this.units.findIndex((unit) => unit.start === this.sentenceIndex)
+    if (exact >= 0) return exact
+    return this.units.findIndex(
+      (unit) => this.sentenceIndex >= unit.start && this.sentenceIndex <= unit.end,
+    )
   }
 
   private currentUnit(): SpeechUnit | null {
     const position = this.unitPosition()
     return position >= 0 ? (this.units[position] ?? null) : null
+  }
+
+  private playbackUnit(): SpeechUnit | null {
+    return this.transientUnits[0] ?? this.currentUnit()
+  }
+
+  private clearTransientUnits(): void {
+    if (
+      (!this.transientUnits || this.transientUnits.length === 0) &&
+      this.leadStartAt === null
+    ) {
+      return
+    }
+    this.transientUnits = []
+    this.leadStartAt = null
+    this.leadChars = 0
+  }
+
+  private maybeStartLeadUnit(): void {
+    if (!this.leadStartPending) return
+    this.leadStartPending = false
+    if (
+      this.transientUnits.length > 0 ||
+      !this.highlighter ||
+      !this.aiSpeech.initialized
+    ) {
+      return
+    }
+
+    const unit = this.currentUnit()
+    if (!unit || unit.end <= unit.start) return
+    if (unit.start !== this.sentenceIndex) return
+    if (/[\u2060-\u2063]/u.test(unit.speechText)) return
+    if (unit.dialogue && unit.end === unit.start + 1) return
+
+    const parentEntry = this.batchEntry(unit)
+    if (!parentEntry) return
+    if (this.aiSpeech.hasClip(this.aiRequest(parentEntry.chunk))) {
+      flightRecorder.record('lead:skip', {
+        reason: 'parent-cached',
+        chars: this.countUnitChars(unit.speechText),
+        hidden: isDocumentHidden(),
+      })
+      return
+    }
+
+    const sentences = this.highlighter.sentences
+    const first = sentences[unit.start]
+    if (!first) return
+    const leadBase = buildSpeechUnits([first], { enabled: true })[0]
+    if (!leadBase) return
+    const lead: SpeechUnit = {
+      ...leadBase,
+      start: unit.start,
+      end: unit.start,
+    }
+    const leadEntry = this.batchEntry(lead)
+    if (!leadEntry) return
+    if (this.aiSpeech.hasClip(this.aiRequest(leadEntry.chunk))) {
+      flightRecorder.record('lead:skip', {
+        reason: 'lead-cached',
+        chars: this.countUnitChars(lead.speechText),
+        hidden: isDocumentHidden(),
+      })
+      return
+    }
+
+    const leadChars = this.countUnitChars(lead.speechText)
+    const parentChars = this.countUnitChars(unit.speechText)
+    if (leadChars >= parentChars) return
+
+    const tailSentences = sentences.slice(unit.start + 1, unit.end + 1)
+    const tailUnits = buildSpeechUnits(tailSentences, {
+      enabled: true,
+      maxChars: groupCharsForRtf(this.aiSpeech.stats?.lastRtf),
+    }).map((tail) => ({
+      ...tail,
+      start: tail.start + unit.start + 1,
+      end: tail.end + unit.start + 1,
+    }))
+
+    this.cancelStalePreloads(this.aiRequest(leadEntry.chunk))
+    this.transientUnits = [lead, ...tailUnits]
+    this.leadStartAt = Date.now()
+    this.leadChars = leadChars
+    flightRecorder.record('lead:created', {
+      parentSentences: unit.end - unit.start + 1,
+      parentChars,
+      firstChars: leadChars,
+      cacheHit: false,
+      tailUnits: tailUnits.length,
+      hidden: isDocumentHidden(),
+    })
+  }
+
+  private countUnitChars(text: string): number {
+    return text.replace(/\s+/g, '').length
+  }
+
+  private cancelStalePreloads(options?: SherpaSynthesisOptions): void {
+    const driver = this.aiSpeech as unknown as {
+      cancelStalePreloads?: (value?: SherpaSynthesisOptions) => void
+    }
+    driver.cancelStalePreloads?.(options)
   }
 
   private nextUnit(): SpeechUnit | null {
@@ -1341,7 +1469,7 @@ export class ReaderController {
   }
 
   private highlightCurrent(options: HighlightOptions = {}): void {
-    const unit = this.currentUnit()
+    const unit = this.playbackUnit()
     if (!unit) return
     this.highlighter?.setActiveRange(unit.start, unit.end, options)
   }
@@ -1371,7 +1499,8 @@ export class ReaderController {
   private speakCurrent(startIndex = 0): void {
     if (!this.isPlaying || this.destroyed) return
 
-    if (!this.currentUnit()) {
+    if (startIndex === 0) this.maybeStartLeadUnit()
+    if (!this.playbackUnit()) {
       void this.advanceAfterSentenceEnd()
       return
     }
@@ -1379,7 +1508,11 @@ export class ReaderController {
     // A locked screen only keeps the media element alive, so a chain of
     // per-sentence clips and callbacks is the fragile part; one continuous
     // clip is not.
-    if (startIndex === 0 && this.batchCandidate()) {
+    if (
+      startIndex === 0 &&
+      this.transientUnits.length === 0 &&
+      this.batchCandidate()
+    ) {
       void this.startBatch()
       return
     }
@@ -1390,11 +1523,13 @@ export class ReaderController {
   private speakUnits(startIndex = 0): void {
     if (!this.isPlaying || this.destroyed) return
 
-    const unit = this.currentUnit()
+    const unit = this.playbackUnit()
     if (!unit) {
       void this.advanceAfterSentenceEnd()
       return
     }
+    this.sentenceIndex = unit.start
+    this.sentenceEndIndex = unit.end
 
     const chineseOffline = this.chineseOfflineActive()
     const useAi = this.useAiEngine()
@@ -1542,6 +1677,7 @@ export class ReaderController {
       }
       if (!entries.length || !lang) throw new Error('当前句子不适合连续播放。')
 
+      this.cancelStalePreloads(entries[0]!.request)
       const waitStart = Date.now()
       const firstCached = this.aiSpeech.hasClip(entries[0]!.request)
       flightRecorder.record('batch:wait-start', {
@@ -2033,6 +2169,16 @@ export class ReaderController {
           },
           {
             onStart,
+            onProgress: () => {
+              if (generation !== this.playbackGeneration || !this.isPlaying) return
+              if (this.leadStartAt === null) return
+              flightRecorder.record('lead:first-audio', {
+                latencyMs: Date.now() - this.leadStartAt,
+                chars: this.leadChars,
+                hidden: isDocumentHidden(),
+              })
+              this.leadStartAt = null
+            },
             onEnd: () => {
               if (generation !== this.playbackGeneration || !this.isPlaying) return
               this.interruptRestarts = 0
@@ -2467,7 +2613,7 @@ export class ReaderController {
     if (this.sentenceGapTimer !== null || this.sentenceGapActive) return
 
     this.resetActivePlan()
-    const unit = this.currentUnit()
+    const unit = this.playbackUnit()
     const gap = unit
       ? sentenceGapMs(unit.text, {
           paragraphEnd: unit.paragraphEnd,
@@ -2502,6 +2648,16 @@ export class ReaderController {
 
   private advanceToNextSentence(): void {
     if (!this.isPlaying || this.destroyed) return
+    if (this.transientUnits.length > 0) {
+      this.transientUnits.shift()
+      const transient = this.transientUnits[0]
+      if (transient) {
+        this.sentenceIndex = transient.start
+        this.sentenceEndIndex = transient.end
+        this.speakCurrent()
+        return
+      }
+    }
     const next = this.nextUnit()
     if (next) {
       this.sentenceIndex = next.start
@@ -2628,6 +2784,8 @@ export class ReaderController {
   private finishBook(message?: string): void {
     this.clearSentenceGap()
     this.clearChunkGap()
+    this.clearTransientUnits()
+    this.leadStartPending = false
     this.resetActivePlan()
     this.isPlaying = false
     this.isLoading = false

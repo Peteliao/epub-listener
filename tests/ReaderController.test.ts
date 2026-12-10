@@ -32,6 +32,10 @@ function fixture() {
     units: [],
     sentenceIndex: 0,
     activePlanIndex: 0,
+    leadStartPending: false,
+    transientUnits: [],
+    leadStartAt: null,
+    leadChars: 0,
     speech: { supported: true, cancelActive: vi.fn(), cancel: vi.fn() },
     ai: {
       getVoice: vi.fn(() => ({ id: 'zh-01', engine: 'hojo', modelType: 'hojo' })),
@@ -46,7 +50,8 @@ function fixture() {
       initialized: false, englishInitialized: false,
       init: vi.fn(async () => {}), initEnglish: vi.fn(async () => {}),
       unlock: vi.fn(), releaseEnglish: vi.fn(), release: vi.fn(),
-      prepareSpeech: vi.fn(), keepAlive: vi.fn(), cancel: vi.fn(), speak: vi.fn(), preload: vi.fn(),
+      prepareSpeech: vi.fn(), keepAlive: vi.fn(), cancelStalePreloads: vi.fn(),
+      cancel: vi.fn(), speak: vi.fn(), preload: vi.fn(),
     },
     bookLexicon: { waitForOverlay: vi.fn(async () => ''), setEnabled: vi.fn() },
     maybeStartBookLexicon: vi.fn(),
@@ -77,6 +82,10 @@ function batchFixture() {
     sentenceIndex: 0,
     sentenceEndIndex: 0,
     batch: null,
+    leadStartPending: false,
+    transientUnits: [],
+    leadStartAt: null,
+    leadChars: 0,
     interruptRestarts: 0,
     healthTimer: null,
     speech: { supported: true, cancelActive: vi.fn(), cancel: vi.fn() },
@@ -93,6 +102,7 @@ function batchFixture() {
       englishInitialized: false,
       prepareSpeech: vi.fn(),
       keepAlive: vi.fn(),
+      cancelStalePreloads: vi.fn(),
       preload: vi.fn(),
       hasClip: vi.fn(() => true),
       requestClip: vi.fn(async (options: { text: string }) => ({
@@ -531,6 +541,143 @@ describe('ReaderController continuous playback', () => {
 
     expect(reader.aiSpeech.playBatch).not.toHaveBeenCalled()
     expect(reader.speakUnits).not.toHaveBeenCalled()
+  })
+
+  it('creates a cold first-sentence lead and resumes the exact tail', () => {
+    const reader = batchFixture()
+    const sentences = [
+      { text: '第一句。', speechText: '第一句。', paragraphEnd: false, dialogue: false },
+      { text: '第二句。', speechText: '第二句。', paragraphEnd: false, dialogue: false },
+      { text: '第三句。', speechText: '第三句。', paragraphEnd: true, dialogue: false },
+    ]
+    reader.highlighter = { sentences }
+    reader.units = [{
+      start: 0, end: 2, text: '第一句。第二句。第三句。',
+      speechText: '第一句。第二句。第三句。', paragraphEnd: true, dialogue: false,
+      terminal: 'statement',
+    }, {
+      start: 3, end: 3, text: '下一句。', speechText: '下一句。',
+      paragraphEnd: true, dialogue: false, terminal: 'statement',
+    }]
+    reader.sentenceIndex = 0
+    reader.sentenceEndIndex = 2
+    reader.leadStartPending = true
+    reader.aiSpeech.hasClip = vi.fn(() => false)
+
+    reader.speakCurrent()
+
+    expect(reader.transientUnits.map((item: { start: number; end: number }) => [item.start, item.end]))
+      .toEqual([[0, 0], [1, 2]])
+    expect(reader.speakUnits).toHaveBeenCalledTimes(1)
+
+    reader.transientUnits[0] = { ...reader.transientUnits[0], start: 0, end: 0 }
+    ;(Object.getPrototypeOf(reader) as { advanceToNextSentence: () => void })
+      .advanceToNextSentence.call(reader)
+    expect(reader.sentenceIndex).toBe(1)
+    expect(reader.sentenceEndIndex).toBe(2)
+    expect(reader.transientUnits[0].start).toBe(1)
+
+    ;(Object.getPrototypeOf(reader) as { advanceToNextSentence: () => void })
+      .advanceToNextSentence.call(reader)
+    expect(reader.sentenceIndex).toBe(3)
+    expect(reader.transientUnits).toHaveLength(0)
+  })
+
+  it('does not split a dialogue unit that carries U+2062', () => {
+    const reader = batchFixture()
+    const speechText = '“怎么了？”\u2062草薙问岸谷。'
+    reader.highlighter = {
+      sentences: [
+        { text: '“怎么了？”', speechText: '“怎么了？”', paragraphEnd: false, dialogue: true },
+        { text: '草薙问岸谷。', speechText: '草薙问岸谷。', paragraphEnd: true, dialogue: false },
+      ],
+    }
+    reader.units = [{
+      start: 0, end: 1, text: '“怎么了？”草薙问岸谷。', speechText,
+      paragraphEnd: true, dialogue: true, terminal: 'question',
+    }]
+    reader.sentenceIndex = 0
+    reader.sentenceEndIndex = 1
+    reader.leadStartPending = true
+    reader.aiSpeech.hasClip = vi.fn(() => false)
+    reader.batchCandidate = vi.fn(() => false)
+
+    reader.speakCurrent()
+
+    expect(reader.transientUnits).toHaveLength(0)
+    expect(reader.speakUnits).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not split a long-clause unit that carries U+2063', () => {
+    const reader = batchFixture()
+    const speechText = '他走进屋里\u2063然后坐下。'
+    reader.highlighter = {
+      sentences: [
+        { text: '他走进屋里', speechText: '他走进屋里', paragraphEnd: false, dialogue: false },
+        { text: '然后坐下。', speechText: '然后坐下。', paragraphEnd: true, dialogue: false },
+      ],
+    }
+    reader.units = [{
+      start: 0, end: 1, text: '他走进屋里然后坐下。', speechText,
+      paragraphEnd: true, dialogue: false, terminal: 'statement',
+    }]
+    reader.sentenceIndex = 0
+    reader.sentenceEndIndex = 1
+    reader.leadStartPending = true
+    reader.aiSpeech.hasClip = vi.fn(() => false)
+    reader.batchCandidate = vi.fn(() => false)
+
+    reader.speakCurrent()
+
+    expect(reader.transientUnits).toHaveLength(0)
+    expect(reader.speakUnits).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a first sentence longer than 30 characters whole', () => {
+    const reader = batchFixture()
+    const long = '这是一个超过三十个汉字但仍然必须完整保留的首句内容。'
+    reader.highlighter = {
+      sentences: [
+        { text: long, speechText: long, paragraphEnd: false, dialogue: false },
+        { text: '第二句。', speechText: '第二句。', paragraphEnd: true, dialogue: false },
+      ],
+    }
+    reader.units = [{
+      start: 0, end: 1, text: long + '第二句。', speechText: long + '第二句。',
+      paragraphEnd: true, dialogue: false, terminal: 'statement',
+    }]
+    reader.sentenceIndex = 0
+    reader.sentenceEndIndex = 1
+    reader.leadStartPending = true
+    reader.aiSpeech.hasClip = vi.fn(() => false)
+
+    reader.speakCurrent()
+
+    expect(reader.transientUnits[0].speechText).toBe(long)
+    expect(reader.transientUnits[0].start).toBe(0)
+    expect(reader.transientUnits[0].end).toBe(0)
+  })
+
+  it('skips the lead split when the parent unit is already cached', () => {
+    const reader = batchFixture()
+    reader.highlighter = {
+      sentences: [
+        { text: '第一句。', speechText: '第一句。', paragraphEnd: false, dialogue: false },
+        { text: '第二句。', speechText: '第二句。', paragraphEnd: true, dialogue: false },
+      ],
+    }
+    reader.units = [{
+      start: 0, end: 1, text: '第一句。第二句。', speechText: '第一句。第二句。',
+      paragraphEnd: true, dialogue: false, terminal: 'statement',
+    }]
+    reader.sentenceIndex = 0
+    reader.sentenceEndIndex = 1
+    reader.leadStartPending = true
+    reader.aiSpeech.hasClip = vi.fn(() => true)
+
+    reader.speakCurrent()
+
+    expect(reader.transientUnits).toHaveLength(0)
   })
 })
 

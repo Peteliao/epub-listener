@@ -239,6 +239,22 @@ describe('SherpaDriver', () => {
     expect(play).not.toHaveBeenCalled()
   })
 
+  it('cancels stale preloads without dropping the kept first request', async () => {
+    const worker = await initialize()
+    const keep = { text: '保留', lang: 'zh' as const, rate: 1 }
+    driver.preload([keep, { text: '旧预取', lang: 'zh' as const, rate: 1 }])
+    const idle = worker.ofType('synth')
+    expect(idle).toHaveLength(2)
+
+    driver.cancelStalePreloads(keep)
+
+    const cancelled = worker
+      .ofType('cancel-job')
+      .map((job) => job.jobId)
+    expect(cancelled).toContain(idle[1]!.jobId)
+    expect(cancelled).not.toContain(idle[0]!.jobId)
+  })
+
   it('cancels idle synthesis without starting audio or refilling its queue', async () => {
     const worker = await initialize()
     driver.preload(['A', 'B', 'C', 'D'].map((text) => ({ text, rate: 1 })))

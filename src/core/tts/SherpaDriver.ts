@@ -747,6 +747,39 @@ export class SherpaDriver {
     this.sink.prepareSpeech()
   }
 
+  /**
+   * Drop idle lookahead that would otherwise sit ahead of a new first clip in
+   * the worker queue. The optional request key survives so a useful prefetch
+   * for the exact sentence being started is not thrown away.
+   */
+  cancelStalePreloads(keep?: SherpaSynthesisOptions): void {
+    let keepKey: string | null = null
+    if (keep) {
+      try {
+        keepKey = this.synthesisRequest(keep).key
+      } catch {
+        keepKey = null
+      }
+    }
+    let cancelled = 0
+    for (const [jobId, pending] of this.pending) {
+      if (!pending.idle) continue
+      if (keepKey !== null && pending.key === keepKey) continue
+      this.pending.delete(jobId)
+      window.clearTimeout(pending.timer)
+      pending.reject(new Error('旧的预加载任务已取消。'))
+      this.postCancelJob(jobId)
+      cancelled += 1
+    }
+    if (this.prefetchPlan?.idle) this.prefetchPlan = null
+    if (cancelled > 0) {
+      flightRecorder.record('queue:stale-preload-cancelled', {
+        count: cancelled,
+        hidden: isDocumentHidden(),
+      })
+    }
+  }
+
   cancel(): void {
     this.prepareSpeech()
     this.sink.stop()
