@@ -30,6 +30,26 @@ export const SEAMLESS_UTTERANCE_RESET = '\u2061'
 export const HAN = /\p{Script=Han}/u
 const PUNCTUATION = /[\p{P}\p{S}]/u
 
+// Mirror of nameEntities.v1.ts. Runtime protection is delivered by the curated
+// overlay rows, so these constants only document/verify the strict boundary.
+export const NAME_SURNAME_PHONES = Object.freeze({
+  盖: 'ge3', 朴: 'piao2', 繁: 'po2', 洗: 'xian3', 任: 'ren2',
+  华: 'hua4', 纪: 'ji3', 宁: 'ning4', 曾: 'zeng1',
+})
+export const NAME_ENTITY_TITLES = Object.freeze([
+  '先生', '女士', '老师', '教授', '医生', '大夫', '经理', '局长', '处长',
+  '队长', '师傅', '同志', '氏', '老',
+])
+export const CONSERVATIVE_SURNAMES = Object.freeze(['洗'])
+export const CONSERVATIVE_TITLES = Object.freeze(['先生', '女士', '老师', '氏'])
+export const BLOCKED_AFTER_LAO = Object.freeze(['化', '旧', '练', '实', '年', '婆', '公', '妈'])
+export function nameEntityTitlesFor(surname) {
+  return CONSERVATIVE_SURNAMES.includes(surname) ? CONSERVATIVE_TITLES : NAME_ENTITY_TITLES
+}
+export function isBlockedNameEntityTail(title, next) {
+  return title === '老' && BLOCKED_AFTER_LAO.includes(next)
+}
+
 // Mirror of SEAMLESS_LEAD_BLOCKED_BEFORE in pronunciationGuard.ts.
 const SEAMLESS_LEAD_BLOCKED_BEFORE = Object.freeze({ 递给: '传投邮快呈转交' })
 

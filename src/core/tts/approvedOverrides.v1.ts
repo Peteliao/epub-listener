@@ -10,7 +10,7 @@ export interface ApprovedOverridesData {
   rejectedWords: readonly string[]
 }
 
-/** 94 characters / 100 verified bases / 1 rejected words. */
+/** 106 characters / 112 verified bases / 1 rejected words. */
 export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   charBases: Object.freeze({
   '薄': ['bo'],
@@ -19,8 +19,10 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '剥': ['bao'],
   '卜': ['bu'],
   '藏': ['zang'],
+  '曾': ['zeng'],
   '查': ['zha'],
   '差': ['chai'],
+  '掺': ['chan'],
   '朝': ['zhao'],
   '澄': ['deng'],
   '仇': ['qiu'],
@@ -28,6 +30,7 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '啜': ['chuo'],
   '传': ['zhuan'],
   '幢': ['zhuang'],
+  '粗': ['da'],
   '大': ['dai'],
   '单': ['chan', 'shan'],
   '弹': ['tan'],
@@ -41,17 +44,21 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '都': ['du'],
   '度': ['duo'],
   '发': ['fa'],
+  '繁': ['po'],
   '佛': ['fo'],
+  '盖': ['ge'],
   '镐': ['hao'],
   '给': ['ji'],
   '掴': ['guo'],
   '匱': ['kui'],
   '还': ['huan'],
   '和': ['huo'],
+  '华': ['hua'],
   '回': ['hui'],
   '会': ['kuai'],
   '藉': ['jie'],
   '几': ['ji'],
+  '纪': ['ji'],
   '伽': ['jia'],
   '角': ['jue'],
   '解': ['xie'],
@@ -72,9 +79,12 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '没': ['mo'],
   '模': ['mu'],
   '缪': ['miao'],
+  '宁': ['ning'],
+  '朴': ['piao'],
   '乾': ['gan'],
   '区': ['ou'],
   '圈': ['juan'],
+  '任': ['ren'],
   '挲': ['suo'],
   '色': ['shai'],
   '省': ['xing'],
@@ -85,12 +95,14 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '提': ['di'],
   '天': ['tian'],
   '为': ['wei'],
+  '洗': ['xian'],
   '系': ['ji'],
   '呷': ['xia'],
   '吓': ['he'],
   '先': ['xian'],
   '校': ['jiao'],
   '行': ['hang', 'heng'],
+  '荥': ['ying'],
   '削': ['xiao'],
   '叶': ['she'],
   '已': ['yi'],
@@ -112,4 +124,4 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
 })
 
 /** Fingerprint of the exact entries above; part of the per-book cache key. */
-export const APPROVED_OVERRIDES_HASH = 'd4e2457c'
+export const APPROVED_OVERRIDES_HASH = 'a1a751e2'

@@ -15,10 +15,44 @@ export const HARD_BOUNDARIES = new Set([
 ])
 export const SOFT_BOUNDARIES = new Set([DIALOGUE_RESET, LONG_CLAUSE_RESET])
 export const CONTEXT_POLYPHONES = new Set(
-  Array.from('了着得长重行乐处还发觉为好数调降盛一不'),
+  Array.from('了着得长重行乐处还发觉为好数调降盛一不咳'),
 )
 const FALLBACK_CONTEXT_CHARS = 4
 const HAN_CHAR = /^\p{Script=Han}$/u
+
+// Three-insurance adverbial 地: never a bare pinyin-pro override.
+const PLACE_NOUN_SUFFIXES = new Set([
+  '营地', '发地', '基地', '场地', '驻地', '圣地', '盆地', '坡地', '湿地', '沙地',
+  '草地', '雪地', '荒地', '空地', '土地', '山地', '高地', '耕地', '田地', '宅基地',
+  '根据地', '目的地', '原地', '当地', '实地',
+])
+const DE_BLOCKING_PREFIXES = new Set(['的', '之', '这', '那', '哪', '某', '一', '半', '满', '遍'])
+const DE_VERB_HEADS = new Set(Array.from(
+  '说问叫喊笑哭叹走跑跳冲看望盯摇点站坐躺跪扑挥拍抓拉推抱指转抬低皱睁闭骂吼道答回向往把从交',
+))
+const NAME_SURNAMES = new Set(['盖', '朴', '繁', '洗', '任', '华', '纪', '宁', '曾'])
+const BLOCKED_AFTER_LAO = new Set(['化', '旧', '练', '实', '年', '婆', '公', '妈'])
+
+function isBlockedNameEntityWord(word, chars, end) {
+  const body = Array.from(word)
+  return body.length === 2 && body[1] === '老'
+    && NAME_SURNAMES.has(body[0])
+    && BLOCKED_AFTER_LAO.has(chars[end] ?? '')
+}
+
+export function adverbialDeReading({ chars, index, tokens, readings, target }) {
+  if (chars[index] !== '地' || !tokens.has('de')) return null
+  const contextReading = String(readings?.[target] ?? '').toLowerCase().replace(/0$/, '')
+  if (contextReading !== 'de') return null
+  const previous = chars[index - 1] ?? ''
+  const previous2 = chars[index - 2] ?? ''
+  if (DE_BLOCKING_PREFIXES.has(previous)) return null
+  if (PLACE_NOUN_SUFFIXES.has(`${previous}地`) || PLACE_NOUN_SUFFIXES.has(`${previous2}${previous}地`)) return null
+  const next = chars[index + 1] ?? ''
+  const reduplicated = Boolean(previous && previous2 && previous === previous2)
+  if (!reduplicated && !DE_VERB_HEADS.has(next)) return null
+  return ['de']
+}
 
 export function contextWindow(chars, index) {
   const left = []
@@ -94,6 +128,7 @@ export function resolveWorkerPhones({
     word = used.map((item) => item.char).join('')
     charOffsets = used.map((item) => item.index)
     wordEnd = candidates[length - 1].end
+    if (isBlockedNameEntityWord(word, chars, wordEnd)) continue
     const reading = entries.get(word)
     if (reading === undefined) continue
     if (reading === null) invalidEntry = true
@@ -115,6 +150,11 @@ export function resolveWorkerPhones({
     if (!fallback) return null
     phones = fallback
     matchedLength = 1
+  } else if (Array.from(word).length === 1 && !coverageOnly && char === '地') {
+    const window = contextWindow(chars, index)
+    const readings = pinyinReadings(window.text)
+    const de = adverbialDeReading({ chars, index, tokens, readings, target: window.target })
+    if (de) phones = de
   } else if (Array.from(word).length === 1 && !coverageOnly
     && CONTEXT_POLYPHONES.has(char)) {
     const window = contextWindow(chars, index)

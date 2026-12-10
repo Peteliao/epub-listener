@@ -2327,3 +2327,159 @@
 業績 ye4 ji4
 成绩 cheng2 ji4
 成績 cheng2 ji4
+
+# 批2：9 个小说多音姓氏，仅称谓/姓X边界整词，禁止裸字触发。
+盖先生 ge3 xian1 sheng1
+盖女士 ge3 nv3 shi4
+盖老师 ge3 lao3 shi1
+盖教授 ge3 jiao4 shou4
+盖医生 ge3 yi1 sheng1
+盖大夫 ge3 dai4 fu1
+盖经理 ge3 jing1 li3
+盖局长 ge3 ju2 zhang3
+盖处长 ge3 chu4 zhang3
+盖队长 ge3 dui4 zhang3
+盖师傅 ge3 shi1 fu4
+盖同志 ge3 tong2 zhi4
+盖氏 ge3 shi4
+姓盖 xing4 ge3
+朴先生 piao2 xian1 sheng1
+朴女士 piao2 nv3 shi4
+朴老师 piao2 lao3 shi1
+朴教授 piao2 jiao4 shou4
+朴医生 piao2 yi1 sheng1
+朴大夫 piao2 dai4 fu1
+朴经理 piao2 jing1 li3
+朴局长 piao2 ju2 zhang3
+朴处长 piao2 chu4 zhang3
+朴队长 piao2 dui4 zhang3
+朴师傅 piao2 shi1 fu4
+朴同志 piao2 tong2 zhi4
+朴氏 piao2 shi4
+姓朴 xing4 piao2
+繁先生 po2 xian1 sheng1
+繁女士 po2 nv3 shi4
+繁老师 po2 lao3 shi1
+繁教授 po2 jiao4 shou4
+繁医生 po2 yi1 sheng1
+繁大夫 po2 dai4 fu1
+繁经理 po2 jing1 li3
+繁局长 po2 ju2 zhang3
+繁处长 po2 chu4 zhang3
+繁队长 po2 dui4 zhang3
+繁师傅 po2 shi1 fu4
+繁同志 po2 tong2 zhi4
+繁氏 po2 shi4
+姓繁 xing4 po2
+洗先生 xian3 xian1 sheng1
+洗女士 xian3 nv3 shi4
+洗老师 xian3 lao3 shi1
+洗氏 xian3 shi4
+姓洗 xing4 xian3
+任先生 ren2 xian1 sheng1
+任女士 ren2 nv3 shi4
+任老师 ren2 lao3 shi1
+任教授 ren2 jiao4 shou4
+任医生 ren2 yi1 sheng1
+任大夫 ren2 dai4 fu1
+任经理 ren2 jing1 li3
+任局长 ren2 ju2 zhang3
+任处长 ren2 chu4 zhang3
+任队长 ren2 dui4 zhang3
+任师傅 ren2 shi1 fu4
+任同志 ren2 tong2 zhi4
+任氏 ren2 shi4
+姓任 xing4 ren2
+华先生 hua4 xian1 sheng1
+华女士 hua4 nv3 shi4
+华老师 hua4 lao3 shi1
+华教授 hua4 jiao4 shou4
+华医生 hua4 yi1 sheng1
+华大夫 hua4 dai4 fu1
+华经理 hua4 jing1 li3
+华局长 hua4 ju2 zhang3
+华处长 hua4 chu4 zhang3
+华队长 hua4 dui4 zhang3
+华师傅 hua4 shi1 fu4
+华同志 hua4 tong2 zhi4
+华氏 hua4 shi4
+姓华 xing4 hua4
+纪先生 ji3 xian1 sheng1
+纪女士 ji3 nv3 shi4
+纪老师 ji3 lao3 shi1
+纪教授 ji3 jiao4 shou4
+纪医生 ji3 yi1 sheng1
+纪大夫 ji3 dai4 fu1
+纪经理 ji3 jing1 li3
+纪局长 ji3 ju2 zhang3
+纪处长 ji3 chu4 zhang3
+纪队长 ji3 dui4 zhang3
+纪师傅 ji3 shi1 fu4
+纪同志 ji3 tong2 zhi4
+纪氏 ji3 shi4
+姓纪 xing4 ji3
+宁先生 ning4 xian1 sheng1
+宁女士 ning4 nv3 shi4
+宁老师 ning4 lao3 shi1
+宁教授 ning4 jiao4 shou4
+宁医生 ning4 yi1 sheng1
+宁大夫 ning4 dai4 fu1
+宁经理 ning4 jing1 li3
+宁局长 ning4 ju2 zhang3
+宁处长 ning4 chu4 zhang3
+宁队长 ning4 dui4 zhang3
+宁师傅 ning4 shi1 fu4
+宁同志 ning4 tong2 zhi4
+宁氏 ning4 shi4
+姓宁 xing4 ning4
+曾先生 zeng1 xian1 sheng1
+曾女士 zeng1 nv3 shi4
+曾老师 zeng1 lao3 shi1
+曾教授 zeng1 jiao4 shou4
+曾医生 zeng1 yi1 sheng1
+曾大夫 zeng1 dai4 fu1
+曾经理 zeng1 jing1 li3
+曾局长 zeng1 ju2 zhang3
+曾处长 zeng1 chu4 zhang3
+曾队长 zeng1 dui4 zhang3
+曾师傅 zeng1 shi1 fu4
+曾同志 zeng1 tong2 zhi4
+曾氏 zeng1 shi4
+姓曾 xing4 zeng1
+
+# 批2：双字同形词锁定、受控分叉、夹/嚼静态整词与真书待复核项。
+地道 di4 dao4
+精神 jing1 shen2
+实在 shi2 zai4
+照应 zhao4 ying4
+运气 yun4 qi4
+合计 he2 ji4
+教书 jiao1 shu1
+教学 jiao4 xue2
+自然 zi4 ran2
+生气 sheng1 qi4
+粗心大意 da4 xin1 da4 yi
+大意了 da4 yi le
+大意失荆州 da4 yi shi1 jing1 zhou1
+夹衫 jia2 shan1
+夹袄 jia2 ao3
+夹被 jia2 bei4
+大囤 da4 dun4
+粮囤 liang2 dun4
+荥经 ying2 jing1
+呷一口 xia1 yi1 kou3
+伊甸 yi1 dian4
+出发地 chu1 fa1 di4
+掺假 chan1 jia3
+
+# 批2：姓氏+老的称谓边界（后续字受 nameEntities.v1.ts 排除表约束）。
+盖老 ge3 lao3
+朴老 piao2 lao3
+繁老 po2 lao3
+任老 ren2 lao3
+华老 hua4 lao3
+纪老 ji3 lao3
+宁老 ning4 lao3
+曾老 zeng1 lao3
+
+# 批2：未知语境「咳」叹词整句锚定。

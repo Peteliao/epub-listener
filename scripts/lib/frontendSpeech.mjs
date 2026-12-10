@@ -15,6 +15,7 @@ const SOURCES = [
   'src/core/tts/protectedWords.v1.txt',
   'src/core/tts/utteranceResets.v1.txt',
   'src/core/tts/seamlessUtteranceResets.v1.txt',
+  'src/core/tts/nameEntities.v1.ts',
 ]
 
 const cache = new Map()
