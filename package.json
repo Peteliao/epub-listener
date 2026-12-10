@@ -1,7 +1,7 @@
 {
   "name": "epub-listener",
   "private": true,
-  "version": "0.4.5",
+  "version": "0.4.6",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
@@ -62,7 +62,8 @@
     "pronunciation:auto": "node scripts/auto-pronunciation-loop.mjs",
     "iterate": "node scripts/self-iterate.mjs",
     "audit:all": "node scripts/audit-all.mjs",
-    "lab:integrity": "node scripts/lab-integrity.mjs"
+    "lab:integrity": "node scripts/lab-integrity.mjs",
+    "audit:mixed-latin": "node scripts/audit-mixed-latin.mjs"
   },
   "dependencies": {
     "driver.js": "^1.10.2",

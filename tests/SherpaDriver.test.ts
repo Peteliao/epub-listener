@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import type { AiEngine, AiPackLang, AiRuntimeConfig } from '../src/core/tts/AiModel'
 import { MediaAudioSink } from '../src/core/tts/MediaAudioSink'
-import { SherpaDriver } from '../src/core/tts/SherpaDriver'
+import { SherpaDriver, estimateAudioBytes, estimateWavBytes } from '../src/core/tts/SherpaDriver'
 
 type Packet = Record<string, unknown> & {
   type: string
@@ -237,6 +237,53 @@ describe('SherpaDriver', () => {
     await flush()
     expect(worker.ofType('synth')).toHaveLength(2)
     expect(play).not.toHaveBeenCalled()
+  })
+
+  it('estimates audio and WAV bytes for the cache budget', () => {
+    const buffer = { length: 1000 } as AudioBuffer
+    expect(estimateAudioBytes(buffer)).toBe(4000)
+    expect(estimateWavBytes(buffer)).toBe(2044)
+  })
+
+  it('pins the current request and lookahead in the cache diagnostics', async () => {
+    const worker = await initialize('sherpa')
+    driver.speak({
+      text: '当前',
+      rate: 1,
+      nextChunks: [{ text: '后续', rate: 1 }],
+    }, {})
+    const jobs = worker.ofType('synth')
+    worker.result(jobs[0]!)
+    await flush()
+
+    expect(driver.cacheDiagnostics.entries).toBe(1)
+    expect(driver.cacheDiagnostics.pinned).toBe(1)
+    expect(driver.cacheDiagnostics.audioBytes).toBeGreaterThan(0)
+    expect(driver.cacheDiagnostics.wavBytes).toBeGreaterThan(0)
+
+    driver.cancel()
+    await flush()
+    expect(driver.cacheDiagnostics.pinned).toBe(0)
+  })
+
+  it('keeps the latest MEMFS/heap probe for diagnostics', async () => {
+    const worker = await initialize('sherpa')
+    driver.refreshWorkerStats()
+    expect(worker.ofType('probe')).toHaveLength(1)
+    worker.emit({
+      type: 'probe-result',
+      lang: 'zh',
+      releasedModelBytes: 129_000_000,
+      heapBytes: 536_870_912,
+      memfsFiles: 4,
+      memfsBytes: 1_500_000,
+    })
+    expect(driver.memfsDiagnostics).toEqual({
+      releasedModelBytes: 129_000_000,
+      heapBytes: 536_870_912,
+      memfsFiles: 4,
+      memfsBytes: 1_500_000,
+    })
   })
 
   it('cancels stale preloads without dropping the kept first request', async () => {

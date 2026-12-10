@@ -51,6 +51,7 @@ function fixture() {
       init: vi.fn(async () => {}), initEnglish: vi.fn(async () => {}),
       unlock: vi.fn(), releaseEnglish: vi.fn(), release: vi.fn(),
       prepareSpeech: vi.fn(), keepAlive: vi.fn(), cancelStalePreloads: vi.fn(),
+      pinCacheKeys: vi.fn(),
       cancel: vi.fn(), speak: vi.fn(), preload: vi.fn(),
     },
     bookLexicon: { waitForOverlay: vi.fn(async () => ''), setEnabled: vi.fn() },
@@ -103,6 +104,7 @@ function batchFixture() {
       prepareSpeech: vi.fn(),
       keepAlive: vi.fn(),
       cancelStalePreloads: vi.fn(),
+      pinCacheKeys: vi.fn(),
       preload: vi.fn(),
       hasClip: vi.fn(() => true),
       requestClip: vi.fn(async (options: { text: string }) => ({

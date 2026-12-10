@@ -456,7 +456,7 @@ const diagnosticRows = computed<Array<{ label: string; value: string }>>(() => {
           label: '队列',
           value: `等待 ${stats.pending} · 取消 ${stats.cancelled}`,
         },
-        { label: '模型内存', value: formatBytes(stats.heapBytes) },
+        { label: 'WASM 内存（容量）', value: formatBytes(stats.heapBytes) },
         {
           label: '参数',
           value: `noise ${formatScale(diag.noiseScale)} · silence ${formatScale(
@@ -485,6 +485,26 @@ const diagnosticRows = computed<Array<{ label: string; value: string }>>(() => {
       )
     }
     rows.push({ label: '播放通道', value: sinkLabel(diag.sink) })
+    rows.push(
+      {
+        label: '音频缓存',
+        value: `${formatBytes(diag.cache.audioBytes)} / ${diag.cache.entries} 条`,
+      },
+      {
+        label: 'WAV 缓存',
+        value: `${formatBytes(diag.cache.wavBytes)} · pinned ${diag.cache.pinned}`,
+      },
+      {
+        label: 'Blob',
+        value: `${diag.sink.blobCount} 个 · ${formatBytes(diag.sink.blobBytes)} · live ${diag.sink.liveCount}`,
+      },
+    )
+    if (diag.memfs) {
+      rows.push({
+        label: 'Worker MEMFS',
+        value: `${diag.memfs.memfsFiles} 个文件 · ${formatBytes(diag.memfs.memfsBytes)}`,
+      })
+    }
   }
   rows.push({ label: '构建', value: props.buildId })
   return rows

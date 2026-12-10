@@ -162,6 +162,7 @@ const remainingLabel = computed(() => {
 const buildLabel = computed(() => appBuildId.value || '开发版')
 
 function refreshDiagnostics(): void {
+  controller.value?.refreshWorkerStats()
   diagnostics.value = controller.value?.getDiagnostics() ?? null
 }
 

@@ -48,6 +48,12 @@ export interface MediaSinkDiagnostics {
   /** Sessions that stopped advancing or were paused by the system. */
   stalls: number
   interrupted: boolean
+  /** Distinct object URLs currently retained by the sink. */
+  blobCount: number
+  /** Encoded WAV bytes behind those object URLs. */
+  blobBytes: number
+  /** URLs deliberately kept alive for replay/resume. */
+  liveCount: number
 }
 
 type PlaybackKind = 'speech' | 'gap' | 'keepalive'
@@ -150,6 +156,7 @@ export class MediaAudioSink {
   private readonly gapUrls = new Map<string, string>()
   private readonly clipUrls = new Map<AudioBuffer, string>()
   private readonly liveUrls: string[] = []
+  private readonly urlBytes = new Map<string, number>()
   private lastError: string | null = null
   private probeTimer: number | null = null
   private keepAliveRetryTimer: number | null = null
@@ -159,6 +166,17 @@ export class MediaAudioSink {
   private stalls = 0
 
   get diagnostics(): MediaSinkDiagnostics {
+    const urls = new Set<string>([
+      ...this.clipUrls.values(),
+      ...this.gapUrls.values(),
+      ...this.liveUrls,
+    ])
+    if (this.loopUrl) urls.add(this.loopUrl)
+    for (const url of this.staleLoopUrls) urls.add(url)
+    let blobBytes = 0
+    for (const url of urls) blobBytes += this.urlBytes.get(url) ?? 0
+    const live = new Set(this.liveUrls)
+    if (this.session?.url) live.add(this.session.url)
     return {
       mode: this.mode,
       state: this.state,
@@ -169,6 +187,9 @@ export class MediaAudioSink {
       staleEvents: this.staleEvents,
       stalls: this.stalls,
       interrupted: this.session?.interrupted ?? false,
+      blobCount: urls.size,
+      blobBytes,
+      liveCount: live.size,
     }
   }
 
@@ -426,9 +447,32 @@ export class MediaAudioSink {
 
   clearClips(): void {
     for (const url of this.clipUrls.values()) {
-      if (!this.isLive(url)) URL.revokeObjectURL(url)
+      if (!this.isLive(url)) this.revokeUrl(url)
     }
     this.clipUrls.clear()
+    for (let index = this.liveUrls.length - 1; index >= 0; index -= 1) {
+      const url = this.liveUrls[index]!
+      if (this.isRetainedOutsideClips(url)) continue
+      this.revokeUrl(url)
+      this.liveUrls.splice(index, 1)
+    }
+  }
+
+  private isRetainedOutsideClips(url: string): boolean {
+    return (
+      url === this.session?.url ||
+      url === this.loopUrl ||
+      this.staleLoopUrls.includes(url) ||
+      Array.from(this.gapUrls.values()).includes(url)
+    )
+  }
+
+  /** Drops one cached buffer without touching a live or retry-protected URL. */
+  forget(buffer: AudioBuffer): void {
+    const url = this.clipUrls.get(buffer)
+    if (!url) return
+    this.clipUrls.delete(buffer)
+    if (!this.isLive(url)) this.revokeUrl(url)
   }
 
   release(): void {
@@ -447,17 +491,23 @@ export class MediaAudioSink {
       element.remove()
     }
     this.clearClips()
-    for (const url of this.gapUrls.values()) URL.revokeObjectURL(url)
+    for (const url of this.gapUrls.values()) this.revokeUrl(url)
     this.gapUrls.clear()
     if (this.loopUrl) {
-      URL.revokeObjectURL(this.loopUrl)
+      this.revokeUrl(this.loopUrl)
       this.loopUrl = null
     }
-    for (const url of this.staleLoopUrls) URL.revokeObjectURL(url)
+    for (const url of this.staleLoopUrls) this.revokeUrl(url)
     this.staleLoopUrls.length = 0
+    for (const url of this.liveUrls) this.revokeUrl(url)
     this.liveUrls.length = 0
     this.loopRate = 0
     this.silenceRate = DEFAULT_SILENCE_RATE
+  }
+
+  private revokeUrl(url: string): void {
+    URL.revokeObjectURL(url)
+    this.urlBytes.delete(url)
   }
 
   private ensureElement(): HTMLAudioElement | null {
@@ -1093,7 +1143,20 @@ export class MediaAudioSink {
     const index = this.liveUrls.indexOf(url)
     if (index >= 0) this.liveUrls.splice(index, 1)
     this.liveUrls.push(url)
-    while (this.liveUrls.length > LIVE_URL_LIMIT) this.liveUrls.shift()
+    while (this.liveUrls.length > LIVE_URL_LIMIT) {
+      const removed = this.liveUrls.shift()
+      if (removed && !this.isReferenced(removed)) this.revokeUrl(removed)
+    }
+  }
+
+  private isReferenced(url: string): boolean {
+    return (
+      url === this.session?.url ||
+      url === this.loopUrl ||
+      this.staleLoopUrls.includes(url) ||
+      Array.from(this.clipUrls.values()).includes(url) ||
+      Array.from(this.gapUrls.values()).includes(url)
+    )
   }
 
   private isLive(url: string): boolean {
@@ -1108,16 +1171,15 @@ export class MediaAudioSink {
       return existing
     }
 
-    const url = URL.createObjectURL(
-      encodeWavBlob(buffer.getChannelData(0), buffer.sampleRate),
-    )
+    const blob = encodeWavBlob(buffer.getChannelData(0), buffer.sampleRate)
+    const url = this.objectUrl(blob)
     this.clipUrls.set(buffer, url)
     while (this.clipUrls.size > CLIP_URL_LIMIT) {
       const oldest = this.clipUrls.keys().next().value
       if (oldest === undefined) break
       const stale = this.clipUrls.get(oldest)!
       this.clipUrls.delete(oldest)
-      if (!this.isLive(stale)) URL.revokeObjectURL(stale)
+      if (!this.isLive(stale)) this.revokeUrl(stale)
     }
     return url
   }
@@ -1141,7 +1203,7 @@ export class MediaAudioSink {
       if (oldest === undefined) break
       const stale = this.gapUrls.get(oldest)!
       this.gapUrls.delete(oldest)
-      if (!this.isLive(stale)) URL.revokeObjectURL(stale)
+      if (!this.isLive(stale)) this.revokeUrl(stale)
     }
     return url
   }
@@ -1149,15 +1211,17 @@ export class MediaAudioSink {
   private silenceUrl(ms: number): string {
     const rate = this.silenceRate
     const sampleCount = Math.max(1, Math.round((rate * ms) / 1000))
-    return URL.createObjectURL(
-      encodeWavBlob(new Float32Array(sampleCount), rate),
-    )
+    return this.objectUrl(encodeWavBlob(new Float32Array(sampleCount), rate))
   }
 
   private keepAliveUrl(ms: number): string {
     const rate = this.silenceRate
-    return URL.createObjectURL(
-      encodeWavBlob(createKeepAliveSamples(rate, ms), rate),
-    )
+    return this.objectUrl(encodeWavBlob(createKeepAliveSamples(rate, ms), rate))
+  }
+
+  private objectUrl(blob: Blob): string {
+    const url = URL.createObjectURL(blob)
+    this.urlBytes.set(url, blob.size)
+    return url
   }
 }

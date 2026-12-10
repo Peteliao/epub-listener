@@ -139,6 +139,20 @@ export interface ReaderDiagnostics {
   stats: SherpaStats | null
   englishStats: SherpaStats | null
   sink: MediaSinkDiagnostics
+  cache: {
+    audioBytes: number
+    wavBytes: number
+    entries: number
+    pinned: number
+    audioLimitBytes: number
+    wavLimitBytes: number
+  }
+  memfs: {
+    releasedModelBytes: number
+    heapBytes: number
+    memfsFiles: number
+    memfsBytes: number
+  } | null
   noiseScale: number | null
   silenceScale: number
   frontend: string | null
@@ -568,6 +582,8 @@ export class ReaderController {
       stats,
       englishStats: this.aiSpeech.englishStats,
       sink: this.aiSpeech.sinkDiagnostics,
+      cache: this.cacheState(),
+      memfs: this.memfsState(),
       noiseScale: stats?.noiseScale ?? this.settings.labNoiseScale,
       silenceScale: this.settings.labSilenceScale,
       frontend: stats?.lastFrontend ?? null,
@@ -597,6 +613,39 @@ export class ReaderController {
       sinkState: diagnostics?.state ?? null,
       lastError: diagnostics?.lastError ?? null,
     }
+  }
+
+  private cacheState(): ReaderDiagnostics['cache'] {
+    const diagnostics = (
+      this.aiSpeech as unknown as {
+        cacheDiagnostics?: ReaderDiagnostics['cache']
+      }
+    ).cacheDiagnostics
+    return (
+      diagnostics ?? {
+        audioBytes: 0,
+        wavBytes: 0,
+        entries: 0,
+        pinned: 0,
+        audioLimitBytes: 0,
+        wavLimitBytes: 0,
+      }
+    )
+  }
+
+  private memfsState(): ReaderDiagnostics['memfs'] {
+    return (
+      this.aiSpeech as unknown as {
+        memfsDiagnostics?: ReaderDiagnostics['memfs']
+      }
+    ).memfsDiagnostics ?? null
+  }
+
+  refreshWorkerStats(): void {
+    const driver = this.aiSpeech as unknown as {
+      refreshWorkerStats?: () => void
+    }
+    driver.refreshWorkerStats?.()
   }
 
   async runLockScreenRealLoadProbe(): Promise<RealLoadResult> {
@@ -918,7 +967,6 @@ export class ReaderController {
     this.enableWakeLock()
     this.clearTransientUnits()
     this.leadStartPending = true
-    this.cancelStalePreloads()
     this.emitState()
     this.speakCurrent()
   }
@@ -1026,7 +1074,6 @@ export class ReaderController {
 
     if (this.isPlaying) {
       this.leadStartPending = true
-      this.cancelStalePreloads()
       this.speakCurrent()
       return
     }
@@ -1238,7 +1285,6 @@ export class ReaderController {
 
         this.clearTransientUnits()
         this.leadStartPending = true
-        this.cancelStalePreloads()
         this.speakCurrent()
       } else {
         this.isLoading = false
@@ -1433,7 +1479,7 @@ export class ReaderController {
       end: tail.end + unit.start + 1,
     }))
 
-    this.cancelStalePreloads(this.aiRequest(leadEntry.chunk))
+    this.cancelStalePreloads(this.aiRequest(leadEntry.chunk), true)
     this.transientUnits = [lead, ...tailUnits]
     this.leadStartAt = Date.now()
     this.leadChars = leadChars
@@ -1451,11 +1497,17 @@ export class ReaderController {
     return text.replace(/\s+/g, '').length
   }
 
-  private cancelStalePreloads(options?: SherpaSynthesisOptions): void {
+  private cancelStalePreloads(
+    options?: SherpaSynthesisOptions,
+    includeActive = false,
+  ): void {
     const driver = this.aiSpeech as unknown as {
-      cancelStalePreloads?: (value?: SherpaSynthesisOptions) => void
+      cancelStalePreloads?: (
+        value?: SherpaSynthesisOptions,
+        all?: boolean,
+      ) => void
     }
-    driver.cancelStalePreloads?.(options)
+    driver.cancelStalePreloads?.(options, includeActive)
   }
 
   private nextUnit(): SpeechUnit | null {
@@ -1677,7 +1729,8 @@ export class ReaderController {
       }
       if (!entries.length || !lang) throw new Error('当前句子不适合连续播放。')
 
-      this.cancelStalePreloads(entries[0]!.request)
+      this.aiSpeech.pinCacheKeys(entries.map((entry) => entry.request))
+      this.cancelStalePreloads(entries[0]!.request, true)
       const waitStart = Date.now()
       const firstCached = this.aiSpeech.hasClip(entries[0]!.request)
       flightRecorder.record('batch:wait-start', {

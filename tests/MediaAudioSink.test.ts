@@ -696,6 +696,56 @@ describe('MediaAudioSink', () => {
     expect(onError).toHaveBeenCalledTimes(1)
   })
 
+  it('revokes live speech URLs when clips are cleared after playback stops', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    const played: string[] = []
+    for (let i = 0; i < 5; i += 1) {
+      const buffer = fakeBuffer()
+      sink.playBuffer(buffer, {})
+      const url = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.results.at(-1)?.value
+      if (typeof url === 'string') played.push(url)
+    }
+    sink.stop()
+    sink.clearClips()
+
+    const revoked = (URL.revokeObjectURL as ReturnType<typeof vi.fn>).mock.calls.map(
+      (call) => call[0] as string,
+    )
+    for (const url of played) expect(revoked).toContain(url)
+    expect(sink.diagnostics.blobCount).toBeGreaterThanOrEqual(1)
+  })
+
+  it('releases all remembered live URLs when the sink is released', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    const created: string[] = []
+    for (let i = 0; i < 5; i += 1) {
+      sink.playBuffer(fakeBuffer(), {})
+      const url = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.results.at(-1)?.value
+      if (typeof url === 'string') created.push(url)
+    }
+    sink.release()
+
+    const revoked = (URL.revokeObjectURL as ReturnType<typeof vi.fn>).mock.calls.map(
+      (call) => call[0] as string,
+    )
+    for (const url of created) expect(revoked).toContain(url)
+  })
+
+  it('keeps a live buffer URL when the cache forgets it for retry', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    const buffer = fakeBuffer()
+    sink.playBuffer(buffer, {})
+    const url = (URL.createObjectURL as ReturnType<typeof vi.fn>).mock.results.at(-1)?.value
+    sink.forget(buffer)
+
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith(url)
+    sink.stop()
+    sink.release()
+  })
+
   it('releases the element and its blob urls', () => {
     const sink = new MediaAudioSink()
     sink.unlock()

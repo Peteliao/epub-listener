@@ -119,12 +119,22 @@ interface WorkerProgressMessage {
   count: number
 }
 
+interface WorkerProbeMessage {
+  type: 'probe-result'
+  lang?: AiPackLang
+  releasedModelBytes: number
+  heapBytes: number
+  memfsFiles: number
+  memfsBytes: number
+}
+
 type WorkerMessage =
   | WorkerReadyMessage
   | WorkerResultMessage
   | WorkerErrorMessage
   | WorkerDisposedMessage
   | WorkerProgressMessage
+  | WorkerProbeMessage
 
 interface PendingSynth {
   key: string
@@ -193,10 +203,14 @@ interface RuntimeSlot {
   /** Static protected words plus the multi-character rows of the runtime overlay. */
   protectedWords: readonly string[] | null
   cache: Map<string, AudioBuffer>
+  cacheAudioBytes: number
+  cacheWavBytes: number
   stats: SynthStats
 }
 
 const CACHE_LIMIT = 8
+const AUDIO_CACHE_BYTE_LIMIT = 16 * 1024 * 1024
+const WAV_CACHE_BYTE_LIMIT = 8 * 1024 * 1024
 const MAX_PENDING = 3
 const DEFAULT_DIALOGUE_GAP_MS = 60
 const MIN_DIALOGUE_GAP_MS = 40
@@ -236,6 +250,8 @@ function createSlot(): RuntimeSlot {
     noiseScale: null,
     protectedWords: null,
     cache: new Map(),
+    cacheAudioBytes: 0,
+    cacheWavBytes: 0,
     stats: emptyStats(),
   }
 }
@@ -284,6 +300,14 @@ function countSpeakableChars(text: string): number {
   return text.match(/[\p{L}\p{N}]/gu)?.length ?? 0
 }
 
+export function estimateAudioBytes(buffer: AudioBuffer): number {
+  return Math.max(0, buffer.length) * 4
+}
+
+export function estimateWavBytes(buffer: AudioBuffer): number {
+  return Math.max(0, buffer.length) * 2 + 44
+}
+
 function overlayFingerprint(overlay?: string): string {
   const text = overlay ?? ''
   let hash = 0x811c9dc5
@@ -320,6 +344,13 @@ export class SherpaDriver {
   private jobSequence = 0
   private readonly pending = new Map<string, PendingSynth>()
   private readonly sink = new MediaAudioSink()
+  private readonly activeCacheKeys = new Set<string>()
+  private workerProbe: {
+    releasedModelBytes: number
+    heapBytes: number
+    memfsFiles: number
+    memfsBytes: number
+  } | null = null
   private readonly slots: Record<AiPackLang, RuntimeSlot> = {
     zh: createSlot(),
     en: createSlot(),
@@ -347,8 +378,56 @@ export class SherpaDriver {
     return this.sink.diagnostics
   }
 
+  get cacheDiagnostics(): {
+    audioBytes: number
+    wavBytes: number
+    entries: number
+    pinned: number
+    audioLimitBytes: number
+    wavLimitBytes: number
+  } {
+    let audioBytes = 0
+    let wavBytes = 0
+    let entries = 0
+    let pinned = 0
+    const pinnedKeys = new Set(this.activeCacheKeys)
+    for (const job of this.pending.values()) pinnedKeys.add(job.key)
+    for (const lang of LANGS) {
+      const slot = this.slots[lang]
+      audioBytes += slot.cacheAudioBytes
+      wavBytes += slot.cacheWavBytes
+      entries += slot.cache.size
+      for (const key of pinnedKeys) {
+        if (slot.cache.has(key)) pinned += 1
+      }
+    }
+    return {
+      audioBytes,
+      wavBytes,
+      entries,
+      pinned,
+      audioLimitBytes: AUDIO_CACHE_BYTE_LIMIT,
+      wavLimitBytes: WAV_CACHE_BYTE_LIMIT,
+    }
+  }
+
   get position(): MediaSinkPosition {
     return this.sink.position
+  }
+
+  get memfsDiagnostics(): {
+    releasedModelBytes: number
+    heapBytes: number
+    memfsFiles: number
+    memfsBytes: number
+  } | null {
+    return this.workerProbe ? { ...this.workerProbe } : null
+  }
+
+  refreshWorkerStats(): void {
+    if (!this.worker) return
+    const lang = this.activeLang ?? 'zh'
+    this.postMessage({ type: 'probe', lang })
   }
 
   get stats(): SherpaStats | null {
@@ -743,8 +822,21 @@ export class SherpaDriver {
     this.generation += 1
     this.activeLang = null
     this.prefetchPlan = null
+    this.activeCacheKeys.clear()
     this.stopSource()
     this.sink.prepareSpeech()
+  }
+
+  /** Pin the clips the caller is about to play so byte LRU cannot drop them. */
+  pinCacheKeys(options: readonly SherpaSynthesisOptions[]): void {
+    this.activeCacheKeys.clear()
+    for (const option of options) {
+      try {
+        this.activeCacheKeys.add(this.synthesisRequest(option).key)
+      } catch {
+        // Invalid options surface when playback actually requests the clip.
+      }
+    }
   }
 
   /**
@@ -752,7 +844,10 @@ export class SherpaDriver {
    * the worker queue. The optional request key survives so a useful prefetch
    * for the exact sentence being started is not thrown away.
    */
-  cancelStalePreloads(keep?: SherpaSynthesisOptions): void {
+  cancelStalePreloads(
+    keep?: SherpaSynthesisOptions,
+    includeActive = false,
+  ): void {
     let keepKey: string | null = null
     if (keep) {
       try {
@@ -763,7 +858,7 @@ export class SherpaDriver {
     }
     let cancelled = 0
     for (const [jobId, pending] of this.pending) {
-      if (!pending.idle) continue
+      if (!includeActive && !pending.idle) continue
       if (keepKey !== null && pending.key === keepKey) continue
       this.pending.delete(jobId)
       window.clearTimeout(pending.timer)
@@ -801,7 +896,7 @@ export class SherpaDriver {
     slot.signature = ''
     slot.noiseScale = null
     slot.engine = null
-    slot.cache.clear()
+    this.clearSlotCache('en')
     slot.stats = emptyStats()
   }
 
@@ -1008,7 +1103,7 @@ export class SherpaDriver {
       slot.readyInfo = null
       slot.signature = ''
       slot.engine = null
-      slot.cache.clear()
+      this.clearSlotCache(lang)
       if (fail) fail(error)
     }
     this.rejectPending(error)
@@ -1038,7 +1133,7 @@ export class SherpaDriver {
       slot.noiseScale = null
       slot.protectedWords = null
       slot.engine = null
-      slot.cache.clear()
+      this.clearSlotCache(lang)
       slot.stats = emptyStats()
       if (fail) fail(new Error(reason))
     }
@@ -1079,6 +1174,8 @@ export class SherpaDriver {
       key,
       ...plan.chunks.map((chunk) => this.synthesisRequest(chunk).key),
     ])
+    this.activeCacheKeys.clear()
+    for (const orderedKey of orderedKeys) this.activeCacheKeys.add(orderedKey)
     // Preserve relevant work in either language, reserving a queue position
     // for a new current request before adding any more lookahead.
     const capacity = MAX_PENDING - (!cached && !this.hasPendingKey(key) ? 1 : 0)
@@ -1515,6 +1612,16 @@ export class SherpaDriver {
       return
     }
 
+    if (message.type === 'probe-result') {
+      this.workerProbe = {
+        releasedModelBytes: message.releasedModelBytes,
+        heapBytes: message.heapBytes,
+        memfsFiles: message.memfsFiles,
+        memfsBytes: message.memfsBytes,
+      }
+      return
+    }
+
     if (message.type === 'disposed' || message.type === 'progress') {
       return
     }
@@ -1605,15 +1712,61 @@ export class SherpaDriver {
     key: string,
     buffer: AudioBuffer,
   ): void {
-    const cache = this.slots[lang].cache
-    if (cache.has(key)) cache.delete(key)
-    cache.set(key, buffer)
-    while (cache.size > CACHE_LIMIT) {
-      const oldest = cache.keys().next().value
-      if (oldest === undefined) break
-      cache.delete(oldest)
+    const slot = this.slots[lang]
+    const cache = slot.cache
+    const audioBytes = estimateAudioBytes(buffer)
+    const wavBytes = estimateWavBytes(buffer)
+    const existing = cache.get(key)
+    if (existing) {
+      slot.cacheAudioBytes -= estimateAudioBytes(existing)
+      slot.cacheWavBytes -= estimateWavBytes(existing)
+      cache.delete(key)
     }
-    this.sink.warm(buffer)
+    cache.set(key, buffer)
+    slot.cacheAudioBytes += audioBytes
+    slot.cacheWavBytes += wavBytes
+    this.trimCache(lang, key)
+    if (cache.has(key)) this.sink.warm(buffer)
+  }
+
+  private trimCache(lang: AiPackLang, keepKey: string): void {
+    const slot = this.slots[lang]
+    const cache = slot.cache
+    while (
+      cache.size > CACHE_LIMIT ||
+      slot.cacheAudioBytes > AUDIO_CACHE_BYTE_LIMIT ||
+      slot.cacheWavBytes > WAV_CACHE_BYTE_LIMIT
+    ) {
+      let evictedKey: string | null = null
+      for (const key of cache.keys()) {
+        if (key === keepKey || this.isCacheKeyPinned(key)) continue
+        evictedKey = key
+        break
+      }
+      if (evictedKey === null) break
+      const evicted = cache.get(evictedKey)
+      if (!evicted) break
+      cache.delete(evictedKey)
+      slot.cacheAudioBytes -= estimateAudioBytes(evicted)
+      slot.cacheWavBytes -= estimateWavBytes(evicted)
+      this.sink.forget(evicted)
+    }
+  }
+
+  private isCacheKeyPinned(key: string): boolean {
+    return (
+      this.hasPendingKey(key) ||
+      this.activeCacheKeys.has(key) ||
+      Boolean(this.prefetchPlan?.watched.has(key))
+    )
+  }
+
+  private clearSlotCache(lang: AiPackLang): void {
+    const slot = this.slots[lang]
+    for (const buffer of slot.cache.values()) this.sink.forget(buffer)
+    slot.cache.clear()
+    slot.cacheAudioBytes = 0
+    slot.cacheWavBytes = 0
   }
 
   private prunePending(keep: Set<string>): void {

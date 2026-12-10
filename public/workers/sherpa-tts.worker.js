@@ -365,6 +365,7 @@ self.onmessage = (event) => {
     const lang = normalizeLang(data.lang)
     const slot = slots[lang]
     const fs = runtime?.FS
+    const memfs = memfsStats(fs, slot.dir)
     post({
       type: 'probe-result',
       lang,
@@ -374,6 +375,8 @@ self.onmessage = (event) => {
       })),
       releasedModelBytes: slot.releasedModelBytes,
       heapBytes: runtime?.HEAPF32 ? runtime.HEAPF32.byteLength : 0,
+      memfsFiles: memfs.files,
+      memfsBytes: memfs.bytes,
     })
   } else if (data.type === 'dispose-lang') {
     const lang = normalizeLang(data.lang)
@@ -1443,6 +1446,23 @@ function unlinkSlotFiles(fs, slot, keep) {
       // Already removed by a previous release or dispose.
     }
   }
+}
+
+function memfsStats(fs, dir) {
+  if (!fs || typeof fs.readdir !== 'function') return { files: 0, bytes: 0 }
+  let files = 0
+  let bytes = 0
+  try {
+    for (const name of fs.readdir(dir)) {
+      if (name === '.' || name === '..') continue
+      const stat = fs.stat(`${dir}/${name}`)
+      files += 1
+      bytes += Number(stat?.size) || 0
+    }
+  } catch {
+    // A missing directory means the model has not been written yet.
+  }
+  return { files, bytes }
 }
 
 /** Drops the ONNX weights once their sessions hold the data in memory. */
