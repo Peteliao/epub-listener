@@ -1,6 +1,8 @@
 import type { AiEngine, AiPackLang, AiRuntimeConfig } from './AiModel'
 import {
   MediaAudioSink,
+  HIDDEN_START_PROBE_MS,
+  START_PROBE_MS,
   type MediaSinkDiagnostics,
   type MediaSinkPosition,
 } from './MediaAudioSink'
@@ -13,6 +15,12 @@ import {
   overlayProtectedWords,
   preparePronunciationText,
 } from './pronunciationGuard'
+import {
+  describeFailure,
+  flightRecorder,
+  isDocumentHidden,
+} from '@/core/system/FlightRecorder'
+import type { RealLoadResult, RealLoadStep } from '@/core/system/LockScreenProbe'
 
 export type MatchaFrontendVersion = 'matcha-g2p-v1' | 'native'
 
@@ -149,6 +157,13 @@ interface PrefetchPlan {
   chunks: SherpaSynthesisOptions[]
   watched: Set<string>
   idle?: boolean
+}
+
+interface ProbeClipOutcome {
+  startLatencyMs: number | null
+  endWall: number | null
+  failed: boolean
+  reason: string | null
 }
 
 interface SynthStats {
@@ -445,9 +460,264 @@ export class SherpaDriver {
     return { ...batch, playbackRate }
   }
 
+  /**
+   * Lock-screen diagnostic: synthesize two fresh clips and play them through
+   * the real media chain as speech → gap → speech. It measures the cold
+   * synthesis wait, the first-progress latency of each clip, and whether the
+   * switching survived while the page was hidden.
+   */
+  async probeMediaSwitching(
+    texts: readonly string[],
+    gapMs = 90,
+    timeoutMs = 18_000,
+  ): Promise<RealLoadResult> {
+    const startedWall = Date.now()
+    const deadline = startedWall + timeoutMs
+    const steps: RealLoadStep[] = []
+    const step = (name: string, detail?: string): void => {
+      steps.push({ name, at: Date.now(), detail })
+      flightRecorder.record('real:probe', {
+        step: name,
+        detail,
+        hidden: isDocumentHidden(),
+      })
+    }
+    const finish = (partial: {
+      available: boolean
+      ok: boolean
+      reason: string
+      synthMs: number | null
+      startLatencyMs: number | null
+      gapSwitchMs: number | null
+    }): RealLoadResult => ({
+      ...partial,
+      steps,
+      startedWall,
+      endedWall: Date.now(),
+    })
+    const unavailable = (reason: string): RealLoadResult =>
+      finish({
+        available: false,
+        ok: false,
+        reason,
+        synthMs: null,
+        startLatencyMs: null,
+        gapSwitchMs: null,
+      })
+
+    if (!this.worker || !this.slots.zh.readyInfo) {
+      return unavailable('离线音色尚未初始化。')
+    }
+    if (!this.context) return unavailable('音频上下文不可用。')
+    const first = texts[0]
+    const second = texts[1]
+    if (!first || !second) return unavailable('缺少真实负载测试文本。')
+
+    this.cancelIdlePending()
+    const recoveriesBefore = this.sink.diagnostics.recoveries
+    step(
+      'arm',
+      `mode=${this.sink.diagnostics.mode} state=${this.sink.diagnostics.state}`,
+    )
+
+    let synthMs: number | null = null
+    let firstBuffer: AudioBuffer
+    let secondBuffer: AudioBuffer
+    try {
+      step('synth-a:begin')
+      const synthAStart = Date.now()
+      firstBuffer = await this.requestClip({ text: first, lang: 'zh', rate: 1 })
+      const synthA = Date.now() - synthAStart
+      step('synth-a:done', `${synthA}ms`)
+      if (Date.now() > deadline) return unavailable('真实合成超过检测时限。')
+
+      step('synth-b:begin')
+      const synthBStart = Date.now()
+      secondBuffer = await this.requestClip({
+        text: second,
+        lang: 'zh',
+        rate: 1,
+      })
+      const synthB = Date.now() - synthBStart
+      step('synth-b:done', `${synthB}ms`)
+      synthMs = synthA + synthB
+    } catch (error) {
+      const failure = describeFailure(error)
+      step('synth:error', `${failure.name}: ${failure.message}`)
+      return unavailable(`真实合成失败：${failure.message}`)
+    }
+    if (Date.now() > deadline) return unavailable('真实合成超过检测时限。')
+
+    const speechA = await this.playProbeClip(
+      firstBuffer,
+      'speech-a',
+      step,
+      deadline,
+    )
+    let gapOk = false
+    let gapSwitchMs: number | null = null
+    if (speechA.endWall !== null) {
+      const gapStart = Date.now()
+      gapOk = await new Promise<boolean>((resolve) => {
+        const timer = window.setTimeout(() => {
+          step('gap:timeout')
+          this.sink.stop()
+          resolve(false)
+        }, Math.max(0, deadline - Date.now()))
+        const started = this.sink.playGap(gapMs, () => {
+          window.clearTimeout(timer)
+          step('gap:end', `${Date.now() - gapStart}ms`)
+          resolve(true)
+        })
+        if (!started) {
+          window.clearTimeout(timer)
+          step(
+            'gap:unavailable',
+            this.sink.diagnostics.lastError ?? '媒体通道不可用。',
+          )
+          resolve(false)
+        }
+      })
+      if (gapOk) gapSwitchMs = Date.now() - gapStart
+    } else {
+      step('gap:skipped', 'speech-a 未结束')
+    }
+
+    const speechB = await this.playProbeClip(
+      secondBuffer,
+      'speech-b',
+      step,
+      deadline,
+    )
+    this.sink.stop()
+
+    const after = this.sink.diagnostics
+    const recoveries = after.recoveries - recoveriesBefore
+    const startLatencyMs =
+      speechA.startLatencyMs === null && speechB.startLatencyMs === null
+        ? null
+        : Math.max(
+            speechA.startLatencyMs ?? 0,
+            speechB.startLatencyMs ?? 0,
+          )
+    const fallback = after.mode !== 'media'
+    const startedBoth =
+      speechA.startLatencyMs !== null && speechB.startLatencyMs !== null
+    const ok = Boolean(
+      startedBoth &&
+        gapOk &&
+        speechB.endWall !== null &&
+        !speechA.failed &&
+        !speechB.failed &&
+        !fallback,
+    )
+    const probeThreshold = isDocumentHidden()
+      ? HIDDEN_START_PROBE_MS
+      : START_PROBE_MS
+    const slow = startLatencyMs !== null && startLatencyMs > probeThreshold
+    const recoveryNote =
+      recoveries > 0 ? `，触发自愈 ${recoveries} 次` : ''
+    const reason = ok
+      ? `${
+          slow
+            ? `起播 ${Math.round(startLatencyMs!)}ms 超过 ${probeThreshold}ms 阈值`
+            : '真实合成与 speech→gap→speech 连续切换通过'
+        }${recoveryNote}`
+      : fallback
+        ? `已降级到 WebAudio 备用通道：${
+            after.lastError ?? '未知原因'
+          }${recoveryNote}`
+        : `真实链路未完成：${
+            speechA.reason ?? speechB.reason ?? '起播或切段失败'
+          }${recoveryNote}`
+
+    return finish({
+      available: true,
+      ok,
+      reason,
+      synthMs,
+      startLatencyMs,
+      gapSwitchMs,
+    })
+  }
+
+  private playProbeClip(
+    buffer: AudioBuffer,
+    label: string,
+    step: (name: string, detail?: string) => void,
+    deadline: number,
+  ): Promise<ProbeClipOutcome> {
+    return new Promise((resolve) => {
+      const requestedAt = Date.now()
+      let startLatencyMs: number | null = null
+      let endWall: number | null = null
+      let failed = false
+      let reason: string | null = null
+      let settled = false
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        window.clearTimeout(timer)
+        resolve({ startLatencyMs, endWall, failed, reason })
+      }
+      const timer = window.setTimeout(() => {
+        step(`${label}:timeout`)
+        failed = true
+        reason = '起播或播放超时'
+        this.sink.stop()
+        finish()
+      }, Math.max(0, deadline - Date.now()))
+
+      const started = this.sink.playBuffer(
+        buffer,
+        {
+          onStart: () =>
+            step(`${label}:request`, `hidden=${isDocumentHidden()}`),
+          onProgress: () => {
+            if (startLatencyMs !== null) return
+            startLatencyMs = Date.now() - requestedAt
+            step(`${label}:progress`, `${startLatencyMs}ms`)
+          },
+          onEnd: () => {
+            endWall = Date.now()
+            step(`${label}:end`, `${endWall - requestedAt}ms`)
+            finish()
+          },
+          onError: (message) => {
+            failed = true
+            reason = message
+            step(`${label}:error`, message)
+            finish()
+          },
+          onInterrupt: () => {
+            step(`${label}:interrupt`)
+            if (!this.sink.resume()) {
+              failed = true
+              reason = '系统暂停后无法续播'
+              this.sink.stop()
+              finish()
+            }
+          },
+        },
+        { rate: 1 },
+      )
+      if (!started) {
+        failed = true
+        reason = this.sink.diagnostics.lastError ?? '媒体通道不可用'
+        step(`${label}:unavailable`, reason)
+        finish()
+      }
+    })
+  }
+
   /** Revives a clip the system suspended; false means restart the sentence. */
   resume(): boolean {
     return this.sink.resume()
+  }
+
+  /** Gives the media element another chance after a visible unlock. */
+  restoreMedia(): void {
+    this.sink.restoreMedia()
   }
 
   /** Jumps inside the active clip, used for next/previous inside a batch. */
@@ -798,12 +1068,25 @@ export class SherpaDriver {
     this.prefetchPlan = plan
     if (cached) {
       slot.stats.cacheHits += 1
+      flightRecorder.record('synth:cache-hit', {
+        lang,
+        hidden: isDocumentHidden(),
+        sinkMode: this.sink.diagnostics.mode,
+        sinkState: this.sink.diagnostics.state,
+      })
       // Stay synchronous inside the previous clip's ended handler on iOS.
       this.playBuffer(cached, generation, handlers, options.rate, engine)
       this.prefetchAll(plan)
       return
     }
 
+    flightRecorder.record('synth:cache-miss', {
+      lang,
+      hidden: isDocumentHidden(),
+      sinkMode: this.sink.diagnostics.mode,
+      sinkState: this.sink.diagnostics.state,
+      chars: countSpeakableChars(options.text),
+    })
     void this.synthesizeAndPlay(request, options.rate, plan, handlers)
   }
 
@@ -814,6 +1097,15 @@ export class SherpaDriver {
     handlers: SherpaSpeakHandlers,
   ): Promise<void> {
     const { generation } = plan
+    const waitStart = Date.now()
+    const before = this.sink.diagnostics
+    flightRecorder.record('synth:wait-start', {
+      lang: request.lang,
+      hidden: isDocumentHidden(),
+      sinkMode: before.mode,
+      sinkState: before.state,
+      keepAliveWillStart: before.mode === 'media',
+    })
     this.sink.startKeepAlive()
     try {
       if (this.context?.state === 'suspended') {
@@ -824,12 +1116,34 @@ export class SherpaDriver {
       const pending = this.requestBuffer(request)
       this.prefetchAll(plan)
       const buffer = await pending
-      if (generation !== this.generation) return
+      if (generation !== this.generation) {
+        flightRecorder.record('synth:wait-abandoned', {
+          lang: request.lang,
+          elapsedMs: Date.now() - waitStart,
+        })
+        return
+      }
 
+      const after = this.sink.diagnostics
+      flightRecorder.record('synth:wait-end', {
+        lang: request.lang,
+        elapsedMs: Date.now() - waitStart,
+        hidden: isDocumentHidden(),
+        sinkMode: after.mode,
+        sinkState: after.state,
+      })
       this.playBuffer(buffer, generation, handlers, rate, request.engine)
       this.prefetchAll(plan)
     } catch (error) {
       if (generation !== this.generation) return
+      const failure = describeFailure(error)
+      flightRecorder.record('synth:wait-failed', {
+        lang: request.lang,
+        elapsedMs: Date.now() - waitStart,
+        hidden: isDocumentHidden(),
+        error: failure.name,
+        message: failure.message,
+      })
       this.sink.stop()
       handlers.onError?.(
         error instanceof Error && error.message
@@ -894,8 +1208,24 @@ export class SherpaDriver {
     rate: number,
   ): void {
     const context = this.context
+    flightRecorder.record('webaudio:request', {
+      hidden: isDocumentHidden(),
+      contextState: context?.state ?? 'missing',
+      bufferMs: Math.round((buffer.length / (buffer.sampleRate || 1)) * 1000),
+    })
     if (!context) {
+      flightRecorder.record('webaudio:unavailable', {
+        hidden: isDocumentHidden(),
+      })
       handlers.onError?.('离线音色播放失败。')
+      return
+    }
+    if (isDocumentHidden()) {
+      flightRecorder.record('webaudio:hidden-suppressed', {
+        contextState: context.state,
+      })
+      this.sink.restoreMedia()
+      handlers.onInterrupt?.()
       return
     }
 
@@ -920,12 +1250,25 @@ export class SherpaDriver {
       }
       this.source = source
       source.start(context.currentTime + 0.03)
+      flightRecorder.record('webaudio:start', {
+        hidden: isDocumentHidden(),
+        contextState: context.state,
+      })
       handlers.onStart?.()
     }
 
     if (context.state === 'suspended') {
-      void context.resume().then(start).catch(() => {
+      flightRecorder.record('webaudio:resume-pending', {
+        hidden: isDocumentHidden(),
+      })
+      void context.resume().then(start).catch((error: unknown) => {
         if (generation !== this.generation) return
+        const failure = describeFailure(error)
+        flightRecorder.record('webaudio:resume-failed', {
+          hidden: isDocumentHidden(),
+          error: failure.name,
+          message: failure.message,
+        })
         handlers.onError?.('离线音色播放失败。')
       })
       return
@@ -1187,6 +1530,13 @@ export class SherpaDriver {
     slot.stats.lastFrontend = typeof message.frontend === 'string' ? message.frontend : null
     slot.stats.lastTokenCount =
       typeof message.tokenCount === 'number' ? message.tokenCount : null
+
+    flightRecorder.record('synth:done', {
+      lang: pending.lang,
+      synthMs: message.synthMs,
+      audioMs: Math.round(audioMs),
+      hidden: isDocumentHidden(),
+    })
 
     const buffer = this.createBuffer(message.samples, message.sampleRate)
     if (!buffer) {

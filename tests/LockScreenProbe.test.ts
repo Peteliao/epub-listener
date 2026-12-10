@@ -9,6 +9,7 @@ import {
 const START = 1_700_000_000_000
 const HIDDEN_START = START + 3_000
 const HIDDEN_END = HIDDEN_START + 20_000
+const END = HIDDEN_END + 5_000
 
 function makeSession(overrides: Partial<ProbeSession> = {}): ProbeSession {
   return {
@@ -168,6 +169,51 @@ describe('analyzeProbeEvidence', () => {
       makeEvidence({ jobRequestedWall: null, jobDoneWall: null }),
     )
     expect(verdict.code).toBe('ok')
+  })
+
+  it('reports a real-load failure even when the preloaded A/B chain passed', () => {
+    const verdict = analyzeProbeEvidence(makeEvidence(), {
+      available: true,
+      ok: false,
+      reason: '已降级到 WebAudio 备用通道：NotAllowedError',
+      synthMs: 5_600,
+      startLatencyMs: null,
+      gapSwitchMs: null,
+      steps: [],
+      startedWall: START,
+      endedWall: END,
+    })
+    expect(verdict.code).toBe('real-load-failed')
+  })
+
+  it('passes only when the real synthesis chain also passed', () => {
+    const verdict = analyzeProbeEvidence(makeEvidence(), {
+      available: true,
+      ok: true,
+      reason: '真实合成与 speech→gap→speech 连续切换通过',
+      synthMs: 5_600,
+      startLatencyMs: 420,
+      gapSwitchMs: 96,
+      steps: [],
+      startedWall: START,
+      endedWall: END,
+    })
+    expect(verdict.code).toBe('ok')
+  })
+
+  it('marks an unavailable real-load item as incomplete', () => {
+    const verdict = analyzeProbeEvidence(makeEvidence(), {
+      available: false,
+      ok: false,
+      reason: '离线音色尚未初始化。',
+      synthMs: null,
+      startLatencyMs: null,
+      gapSwitchMs: null,
+      steps: [],
+      startedWall: START,
+      endedWall: END,
+    })
+    expect(verdict.code).toBe('incomplete')
   })
 })
 

@@ -46,7 +46,7 @@ function fixture() {
       initialized: false, englishInitialized: false,
       init: vi.fn(async () => {}), initEnglish: vi.fn(async () => {}),
       unlock: vi.fn(), releaseEnglish: vi.fn(), release: vi.fn(),
-      prepareSpeech: vi.fn(), cancel: vi.fn(), speak: vi.fn(), preload: vi.fn(),
+      prepareSpeech: vi.fn(), keepAlive: vi.fn(), cancel: vi.fn(), speak: vi.fn(), preload: vi.fn(),
     },
     bookLexicon: { waitForOverlay: vi.fn(async () => ''), setEnabled: vi.fn() },
     maybeStartBookLexicon: vi.fn(),
@@ -92,6 +92,7 @@ function batchFixture() {
       initialized: true,
       englishInitialized: false,
       prepareSpeech: vi.fn(),
+      keepAlive: vi.fn(),
       preload: vi.fn(),
       hasClip: vi.fn(() => true),
       requestClip: vi.fn(async (options: { text: string }) => ({
@@ -432,6 +433,17 @@ describe('ReaderController continuous playback', () => {
     expect(reader.batch).toBeNull()
     expect(reader.sentenceIndex).toBe(1)
     expect(reader.advanceToNextSentence).toHaveBeenCalledTimes(1)
+  })
+
+  it('resets the interrupt-restart budget after a batch finishes normally', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。'), unit(1, '第二句。')]
+    await reader.startBatch()
+    reader.interruptRestarts = 3
+
+    batchHandlers(reader).onEnd()
+
+    expect(reader.interruptRestarts).toBe(0)
   })
 
   it('jumps inside the batch instead of restarting playback', async () => {

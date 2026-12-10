@@ -5,11 +5,13 @@ import {
   PROBE_CLIP_SECONDS,
   type ProbeSnapshot,
   type ProbeVerdictCode,
+  type RealLoadResult,
 } from '@/core/system/LockScreenProbe'
 
 const props = defineProps<{
   isPlaying: boolean
   buildId: string
+  runRealLoad?: () => Promise<RealLoadResult>
 }>()
 
 const emit = defineEmits<{ notice: [message: string] }>()
@@ -44,6 +46,9 @@ const verdictCode = computed<ProbeVerdictCode | null>(
   () => result.value?.verdict.code ?? null,
 )
 const session = computed(() => result.value?.session ?? null)
+const realLoad = computed<RealLoadResult | null>(
+  () => result.value?.realLoad ?? snapshot.value.realLoad ?? null,
+)
 
 const phaseText = computed(() => {
   if (running.value) {
@@ -62,7 +67,7 @@ const phaseText = computed(() => {
 
 const liveRows = computed(() => {
   const current = snapshot.value
-  return [
+  const rows = [
     {
       label: '屏幕',
       value: current.hidden
@@ -81,6 +86,17 @@ const liveRows = computed(() => {
       value: `${current.workerTicks} tick · ${jobLabel(current.workerJob)}`,
     },
   ]
+  if (current.realLoad) {
+    rows.push({
+      label: '真实负载',
+      value: current.realLoad.available
+        ? current.realLoad.ok
+          ? '通过'
+          : '失败'
+        : '未执行',
+    })
+  }
+  return rows
 })
 
 const metrics = computed<Array<{ label: string; value: string }>>(() => {
@@ -117,6 +133,41 @@ const metrics = computed<Array<{ label: string; value: string }>>(() => {
             : '未在锁屏期间发起',
     },
   ]
+
+  if (realLoad.value) {
+    const load = realLoad.value
+    rows.push(
+      {
+        label: '真实负载',
+        value: !load.available
+          ? `未执行 · ${load.reason}`
+          : load.ok
+            ? `通过 · ${load.reason}`
+            : `失败 · ${load.reason}`,
+      },
+      {
+        label: '真实合成',
+        value: load.synthMs === null ? '—' : `${(load.synthMs / 1000).toFixed(1)} s`,
+      },
+      {
+        label: '真实起播',
+        value:
+          load.startLatencyMs === null
+            ? '—'
+            : `${Math.round(load.startLatencyMs)} ms`,
+      },
+      {
+        label: '真实切段',
+        value:
+          load.gapSwitchMs === null
+            ? '—'
+            : `${Math.round(load.gapSwitchMs)} ms`,
+      },
+    )
+  } else if (current.evidence.bEndedWall !== null) {
+    rows.push({ label: '真实负载', value: '未执行' })
+  }
+
   return rows
 })
 
@@ -193,7 +244,7 @@ function start(): void {
   }
   copied.value = false
   showRaw.value = false
-  lockScreenProbe.start()
+  lockScreenProbe.start({ realLoad: props.runRealLoad })
 }
 
 function finishNow(): void {
@@ -243,11 +294,13 @@ async function copyReport(): Promise<void> {
       <li>把媒体音量调到能听清，测试期间不要播放书籍。</li>
       <li>点开始后 3 秒内按电源键锁屏。</li>
       <li>锁屏后先听到低音滴答（A 段），约 12 秒后变成高音滴答（B 段），说明续播成功。</li>
-      <li>约 30 秒后解锁，结果会自动生成。</li>
+      <li>B 段结束后会自动做一次真实山岚合成，并连续切换 speech → gap → speech。</li>
+      <li>约 30 秒后解锁；真实负载检测若还在进行，会再等最多 12 秒自动收尾。</li>
     </ol>
 
     <p class="probe__note">
       两段测试音频各 12 秒，不会上传任何内容；锁屏期间可在锁屏界面看到「A 段 / B 段」。
+      真实负载检测需要离线音色已初始化，未就绪时会标明未执行。
       可在 Safari 标签页和主屏幕 PWA 各测一次。
     </p>
 

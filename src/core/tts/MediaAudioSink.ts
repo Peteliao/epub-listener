@@ -1,4 +1,10 @@
 import { encodeWavBlob } from './wav'
+import {
+  describeFailure,
+  describeMediaError,
+  flightRecorder,
+  isDocumentHidden,
+} from '@/core/system/FlightRecorder'
 
 export type AudioSinkMode = 'media' | 'webaudio'
 export type AudioSinkState = 'idle' | 'keepalive' | 'playing' | 'gap'
@@ -56,12 +62,15 @@ interface PlaybackSession {
   handlers: MediaSinkHandlers | null
   settled: boolean
   started: boolean
+  startLogged: boolean
+  requestedAt: number
   interrupted: boolean
   interrupts: number
   lastTime: number
   lastAdvanceAt: number
   startRetries: number
   stallRetries: number
+  mediaRetries: number
 }
 
 // Silent clips used to use a fixed 8kHz rate while speech is 22.05/24kHz,
@@ -71,9 +80,14 @@ const DEFAULT_SILENCE_RATE = 22050
 const LOOP_SILENCE_MS = 1000
 const CLIP_URL_LIMIT = 8
 const GAP_URL_LIMIT = 24
-const START_PROBE_MS = 500
+export const START_PROBE_MS = 500
+export const HIDDEN_START_PROBE_MS = 1800
 const PROGRESS_PROBE_MS = 1000
 const STALL_MS = 3000
+const MAX_MEDIA_RETRIES = 2
+const KEEPALIVE_FREQUENCY_HZ = 32
+const KEEPALIVE_DBFS = -74
+const KEEPALIVE_RETRY_MS = 300
 // Keep the previous clip's url alive: a delayed decoder or event may still
 // reference it, and revoking too early makes WebKit fail the load in the
 // background.
@@ -88,6 +102,24 @@ function isAbortError(error: unknown): boolean {
     error !== null &&
     (error as { name?: string }).name === 'AbortError'
   )
+}
+
+export function createKeepAliveSamples(
+  sampleRate: number,
+  ms: number,
+): Float32Array {
+  const count = Math.max(1, Math.round((sampleRate * ms) / 1000))
+  const cycles = Math.max(1, Math.round((KEEPALIVE_FREQUENCY_HZ * ms) / 1000))
+  const amplitude = 10 ** (KEEPALIVE_DBFS / 20)
+  const floor = 1 / 32767
+  const samples = new Float32Array(count)
+  for (let index = 0; index < count; index += 1) {
+    const value =
+      amplitude * Math.sin((2 * Math.PI * cycles * index) / count)
+    samples[index] =
+      Math.abs(value) < floor ? (value < 0 ? -floor : floor) : value
+  }
+  return samples
 }
 
 /**
@@ -120,6 +152,8 @@ export class MediaAudioSink {
   private readonly liveUrls: string[] = []
   private lastError: string | null = null
   private probeTimer: number | null = null
+  private keepAliveRetryTimer: number | null = null
+  private keepAliveRetries = 0
   private recoveries = 0
   private staleEvents = 0
   private stalls = 0
@@ -149,14 +183,41 @@ export class MediaAudioSink {
     }
   }
 
+  /**
+   * Hidden pages cannot resume WebAudio without a gesture, so a channel that
+   * was degraded while visible is restored only when the page is visible again
+   * (or on the next tap).
+   */
+  restoreMedia(): void {
+    if (this.mode === 'media') {
+      this.lastError = null
+      return
+    }
+    const previousMode = this.mode
+    this.mode = 'media'
+    this.lastError = null
+    flightRecorder.record('sink:restore-media', {
+      previousMode,
+      hidden: isDocumentHidden(),
+      state: this.state,
+    })
+  }
+
   /** Must run inside a user gesture; iOS only unlocks media playback there. */
   unlock(): void {
     const element = this.ensureElement()
     if (!element) return
     // A rejected play() may just have been missing a gesture, so a fresh tap
     // gets another chance at the media channel.
+    const previousMode = this.mode
     this.mode = 'media'
     this.lastError = null
+    flightRecorder.record('sink:unlock', {
+      previousMode,
+      state: this.state,
+      hidden: isDocumentHidden(),
+      paused: element.paused,
+    })
     if (this.state === 'idle') this.startKeepAlive()
   }
 
@@ -245,15 +306,28 @@ export class MediaAudioSink {
     if (!element || this.mode !== 'media') return
     if (this.session && this.session.kind !== 'keepalive') return
     if (this.state === 'keepalive' && !element.paused) return
+    this.clearKeepAliveRetry()
 
     try {
       if (!this.loopUrl || this.loopRate !== this.silenceRate) {
         if (this.loopUrl) this.staleLoopUrls.push(this.loopUrl)
-        this.loopUrl = this.silenceUrl(LOOP_SILENCE_MS)
+        this.loopUrl = this.keepAliveUrl(LOOP_SILENCE_MS)
         this.loopRate = this.silenceRate
+        flightRecorder.record('sink:keepalive-url', {
+          silenceRate: this.silenceRate,
+          hidden: isDocumentHidden(),
+          previousKind: this.session?.kind ?? null,
+        })
       }
     } catch (error) {
-      this.markFallback(error)
+      const failure = describeFailure(error)
+      flightRecorder.record('sink:keepalive-url-failed', {
+        hidden: isDocumentHidden(),
+        error: failure.name,
+        message: failure.message,
+      })
+      this.lastError = failure.message || '保活音频生成失败。'
+      this.scheduleKeepAliveRetry()
       return
     }
 
@@ -281,6 +355,7 @@ export class MediaAudioSink {
     this.session = null
     this.state = 'idle'
     this.clearProbe()
+    this.clearKeepAliveRetry()
     this.pauseElement()
   }
 
@@ -358,6 +433,7 @@ export class MediaAudioSink {
 
   release(): void {
     this.stop()
+    this.clearKeepAliveRetry()
     const element = this.element
     this.element = null
     if (element) {
@@ -419,6 +495,7 @@ export class MediaAudioSink {
     handlers: MediaSinkHandlers | null,
   ): PlaybackSession {
     const previous = this.session
+    if (kind !== 'keepalive') this.clearKeepAliveRetry()
     if (previous) {
       previous.settled = true
       this.detachTerminalEvents(previous)
@@ -433,16 +510,26 @@ export class MediaAudioSink {
       handlers,
       settled: false,
       started: false,
+      startLogged: false,
+      requestedAt: Date.now(),
       interrupted: false,
       interrupts: 0,
       lastTime: 0,
       lastAdvanceAt: Date.now(),
       startRetries: 0,
       stallRetries: 0,
+      mediaRetries: 0,
     }
     this.session = session
     this.rememberUrl(url)
     if (this.element) this.bindTerminalEvents(session, this.element)
+    flightRecorder.record('sink:switch', {
+      from: previous?.kind ?? null,
+      to: kind,
+      mode: this.mode,
+      state: this.state,
+      hidden: isDocumentHidden(),
+    })
     return session
   }
 
@@ -457,8 +544,30 @@ export class MediaAudioSink {
         // AbortError only means a newer src or load() superseded this request,
         // which the session that owns the element now already accounts for.
         if (isAbortError(error)) return
+        const failure = describeFailure(error)
+        const media = describeMediaError(element.error)
+        flightRecorder.record('sink:play-rejected', {
+          kind: session.kind,
+          keepPosition,
+          error: failure.name,
+          message: failure.message,
+          mediaCode: media.code,
+          mediaMessage: media.message,
+          mode: this.mode,
+          hidden: isDocumentHidden(),
+          paused: element.paused,
+          currentTime: element.currentTime,
+          duration: Number.isFinite(element.duration) ? element.duration : null,
+          readyState: element.readyState,
+        })
         if (keepPosition) this.reportInterrupt(session)
-        else this.fail(session, error)
+        else if (
+          isDocumentHidden() &&
+          session.kind !== 'keepalive' &&
+          this.retryMedia(session, element)
+        ) {
+          return
+        } else this.fail(session, error)
       })
     }
   }
@@ -514,6 +623,16 @@ export class MediaAudioSink {
         return
       }
       const code = element.error.code
+      const media = describeMediaError(element.error)
+      flightRecorder.record('sink:media-error', {
+        kind: session.kind,
+        code,
+        message: media.message,
+        hidden: isDocumentHidden(),
+        currentTime: element.currentTime,
+        readyState: element.readyState,
+        networkState: element.networkState,
+      })
       this.fail(
         session,
         new Error(code ? `媒体音频加载失败（${code}）` : '媒体音频加载失败'),
@@ -556,6 +675,27 @@ export class MediaAudioSink {
     this.reportInterrupt(session)
   }
 
+  private markStarted(
+    session: PlaybackSession,
+    element: HTMLAudioElement,
+  ): void {
+    if (session.startLogged) return
+    session.startLogged = true
+    session.started = true
+    if (session.kind === 'keepalive') {
+      this.keepAliveRetries = 0
+      this.clearKeepAliveRetry()
+    }
+    flightRecorder.record('sink:started', {
+      kind: session.kind,
+      latencyMs: Date.now() - session.requestedAt,
+      hidden: isDocumentHidden(),
+      currentTime: element.currentTime,
+      duration: Number.isFinite(element.duration) ? element.duration : null,
+      readyState: element.readyState,
+    })
+  }
+
   private readonly handleTimeUpdate = (): void => {
     const session = this.session
     const element = this.element
@@ -563,9 +703,17 @@ export class MediaAudioSink {
     if (element.getAttribute('src') !== session.url) return
     // currentTime always describes the resource loaded right now, so a late
     // timeupdate cannot report a foreign position.
-    session.started = true
+    this.markStarted(session, element)
     session.lastTime = element.currentTime
     session.lastAdvanceAt = Date.now()
+    if (session.interrupts > 0 || session.interrupted) {
+      session.interrupts = 0
+      session.interrupted = false
+      flightRecorder.record('sink:interrupts-reset', {
+        kind: session.kind,
+        hidden: isDocumentHidden(),
+      })
+    }
     session.handlers?.onProgress?.(element.currentTime)
   }
 
@@ -583,15 +731,78 @@ export class MediaAudioSink {
     }
   }
 
+  private retryMedia(
+    session: PlaybackSession,
+    element: HTMLAudioElement,
+  ): boolean {
+    if (session.settled || this.session !== session) return false
+    if (session.mediaRetries >= MAX_MEDIA_RETRIES) return false
+    session.mediaRetries += 1
+    this.recoveries += 1
+    flightRecorder.record('sink:media-retry', {
+      ...this.scene(session),
+      attempt: session.mediaRetries,
+    })
+    this.clearProbe()
+    try {
+      this.pauseElement()
+      element.src = session.url
+      element.load()
+      session.started = false
+      session.startLogged = false
+      session.requestedAt = Date.now()
+      session.startRetries = 0
+      session.stallRetries = 0
+      session.lastTime = 0
+      session.lastAdvanceAt = Date.now()
+      this.state = session.kind === 'gap' ? 'gap' : 'playing'
+      this.play(session, element)
+      this.armProbe(session, element)
+      return true
+    } catch (error) {
+      this.fail(session, error)
+      return true
+    }
+  }
+
   private fail(session: PlaybackSession, error: unknown): void {
     if (session.settled || this.session !== session) return
 
+    const scene = this.scene(session)
+    const failure = describeFailure(error)
     this.clearProbe()
     session.settled = true
     this.detachTerminalEvents(session)
     this.session = null
     this.state = 'idle'
-    this.markFallback(error)
+
+    if (session.kind === 'keepalive') {
+      flightRecorder.record('sink:keepalive-failed', {
+        ...scene,
+        error: failure.name,
+        message: failure.message,
+      })
+      this.lastError = failure.message || '保活音频未能启动。'
+      this.pauseElement()
+      this.scheduleKeepAliveRetry()
+      return
+    }
+
+    if (isDocumentHidden()) {
+      flightRecorder.record('sink:hidden-failed', {
+        ...scene,
+        error: failure.name,
+        message: failure.message,
+        fallbackSuppressed: true,
+      })
+      this.lastError = failure.message || '媒体音频未能启动。'
+      this.pauseElement()
+      if (session.kind === 'gap') session.handlers?.onEnd?.()
+      else session.handlers?.onInterrupt?.()
+      return
+    }
+
+    this.markFallback(error, scene)
     this.pauseElement()
 
     // A failed gap must not stall the chain; continue as if it finished.
@@ -601,8 +812,46 @@ export class MediaAudioSink {
     }
   }
 
+  private scheduleKeepAliveRetry(): void {
+    if (this.mode !== 'media') return
+    if (this.keepAliveRetryTimer !== null) return
+    this.keepAliveRetries += 1
+    const delay = Math.min(2_000, KEEPALIVE_RETRY_MS * this.keepAliveRetries)
+    flightRecorder.record('sink:keepalive-retry', {
+      retries: this.keepAliveRetries,
+      delayMs: delay,
+      hidden: isDocumentHidden(),
+    })
+    this.keepAliveRetryTimer = window.setTimeout(() => {
+      this.keepAliveRetryTimer = null
+      if (this.mode !== 'media') return
+      if (this.session && this.session.kind !== 'keepalive') return
+      if (this.state !== 'idle' && this.state !== 'keepalive') return
+      this.startKeepAlive()
+    }, delay)
+  }
+
+  private clearKeepAliveRetry(): void {
+    if (this.keepAliveRetryTimer === null) return
+    window.clearTimeout(this.keepAliveRetryTimer)
+    this.keepAliveRetryTimer = null
+  }
+
   private reportInterrupt(session: PlaybackSession): void {
     if (session.settled) return
+    const element = this.element
+    const reason =
+      session.kind === 'gap'
+        ? 'gap-paused'
+        : element?.paused
+          ? 'element-paused'
+          : 'stall'
+    flightRecorder.record('sink:interrupt', {
+      ...this.scene(session),
+      reason,
+      nextCount: session.interrupts + 1,
+      willFinishGap: session.kind === 'gap',
+    })
     // A pause that never finished must not hold the chain: the sentence gap is
     // already accounted for by the next clip.
     if (session.kind === 'gap') {
@@ -616,13 +865,69 @@ export class MediaAudioSink {
       this.stalls += 1
     }
     this.clearProbe()
+    if (session.kind === 'keepalive') {
+      this.scheduleKeepAliveRetry()
+      return
+    }
     // Past the limit the caller has to rebuild the sentence instead of
     // retrying a media element that keeps refusing to play.
     if (session.interrupts > MAX_INTERRUPTS) return
     session.handlers?.onInterrupt?.()
   }
 
-  private markFallback(error: unknown): void {
+  private scene(
+    session: PlaybackSession | null,
+  ): Record<string, unknown> {
+    const element = this.element
+    return {
+      kind: session?.kind ?? null,
+      mode: this.mode,
+      state: this.state,
+      hidden: isDocumentHidden(),
+      started: session?.started ?? null,
+      startedLatencyMs: session
+        ? Date.now() - session.requestedAt
+        : null,
+      interrupted: session?.interrupted ?? null,
+      interrupts: session?.interrupts ?? null,
+      startRetries: session?.startRetries ?? null,
+      stallRetries: session?.stallRetries ?? null,
+      paused: element ? element.paused : null,
+      currentTime: element ? element.currentTime : null,
+      duration:
+        element && Number.isFinite(element.duration) ? element.duration : null,
+      readyState: element?.readyState ?? null,
+      networkState: element?.networkState ?? null,
+      mediaCode: element?.error?.code ?? null,
+      mediaMessage: element?.error?.message || null,
+      sinceAdvanceMs: session ? Date.now() - session.lastAdvanceAt : null,
+      stalls: this.stalls,
+      recoveries: this.recoveries,
+    }
+  }
+
+  private markFallback(error: unknown, scene?: Record<string, unknown>): void {
+    const failure = describeFailure(error)
+    const media = describeMediaError(this.element?.error)
+    const detail = {
+      fromMode: this.mode,
+      error: failure.name,
+      message: failure.message,
+      mediaCode: media.code ?? (scene?.mediaCode as number | null | undefined) ?? null,
+      mediaMessage:
+        media.message ?? (scene?.mediaMessage as string | null | undefined) ?? null,
+      hidden: isDocumentHidden(),
+      ...scene,
+    }
+    if (isDocumentHidden()) {
+      flightRecorder.record('sink:fallback-suppressed', detail)
+      this.lastError =
+        error instanceof Error && error.message
+          ? error.message
+          : '媒体元素播放失败。'
+      return
+    }
+    flightRecorder.record('sink:fallback', detail)
     this.mode = 'webaudio'
     this.lastError =
       error instanceof Error && error.message
@@ -647,7 +952,7 @@ export class MediaAudioSink {
 
       const now = Date.now()
       const time = element.currentTime
-      if (!element.paused && time > 0) session.started = true
+      if (!element.paused && time > 0) this.markStarted(session, element)
 
       if (this.hasFinished(element, session)) {
         // The ended event never made it back to JavaScript.
@@ -656,12 +961,40 @@ export class MediaAudioSink {
       }
 
       if (!session.started) {
-        if (session.startRetries >= 1) {
+        const maxStartRetries = isDocumentHidden() ? 2 : 1
+        if (session.startRetries >= maxStartRetries) {
+          flightRecorder.record('sink:start-timeout', {
+            kind: session.kind,
+            waitedMs: now - session.requestedAt,
+            hidden: isDocumentHidden(),
+            paused: element.paused,
+            currentTime: time,
+            readyState: element.readyState,
+            networkState: element.networkState,
+            mediaCode: element.error?.code ?? null,
+          })
+          if (
+            isDocumentHidden() &&
+            session.kind !== 'keepalive' &&
+            this.retryMedia(session, element)
+          ) {
+            return
+          }
           this.fail(session, new Error('媒体音频未能启动。'))
           return
         }
         session.startRetries += 1
         this.recoveries += 1
+        flightRecorder.record('sink:start-retry', {
+          kind: session.kind,
+          attempt: session.startRetries,
+          waitedMs: now - session.requestedAt,
+          hidden: isDocumentHidden(),
+          paused: element.paused,
+          currentTime: time,
+          readyState: element.readyState,
+          mediaCode: element.error?.code ?? null,
+        })
         try {
           this.pauseElement()
           element.src = session.url
@@ -671,13 +1004,24 @@ export class MediaAudioSink {
           this.fail(session, error)
           return
         }
-        this.probeTimer = window.setTimeout(tick, START_PROBE_MS)
+        this.probeTimer = window.setTimeout(
+          tick,
+          isDocumentHidden() ? HIDDEN_START_PROBE_MS : START_PROBE_MS,
+        )
         return
       }
 
       if (time !== session.lastTime) {
         session.lastTime = time
         session.lastAdvanceAt = now
+        if (session.interrupts > 0 || session.interrupted) {
+          session.interrupts = 0
+          session.interrupted = false
+          flightRecorder.record('sink:interrupts-reset', {
+            kind: session.kind,
+            hidden: isDocumentHidden(),
+          })
+        }
         session.handlers?.onProgress?.(time)
       }
 
@@ -685,6 +1029,14 @@ export class MediaAudioSink {
         if (session.stallRetries < 1) {
           session.stallRetries += 1
           this.recoveries += 1
+          flightRecorder.record('sink:stall-retry', {
+            kind: session.kind,
+            hidden: isDocumentHidden(),
+            paused: element.paused,
+            currentTime: time,
+            sinceAdvanceMs: now - session.lastAdvanceAt,
+            readyState: element.readyState,
+          })
           session.lastAdvanceAt = now
           try {
             // Keep the position: reloading the src would replay the sentence.
@@ -703,7 +1055,10 @@ export class MediaAudioSink {
       this.probeTimer = window.setTimeout(tick, PROGRESS_PROBE_MS)
     }
 
-    this.probeTimer = window.setTimeout(tick, START_PROBE_MS)
+    this.probeTimer = window.setTimeout(
+      tick,
+      isDocumentHidden() ? HIDDEN_START_PROBE_MS : START_PROBE_MS,
+    )
   }
 
   private clearProbe(): void {
@@ -796,6 +1151,13 @@ export class MediaAudioSink {
     const sampleCount = Math.max(1, Math.round((rate * ms) / 1000))
     return URL.createObjectURL(
       encodeWavBlob(new Float32Array(sampleCount), rate),
+    )
+  }
+
+  private keepAliveUrl(ms: number): string {
+    const rate = this.silenceRate
+    return URL.createObjectURL(
+      encodeWavBlob(createKeepAliveSamples(rate, ms), rate),
     )
   }
 }

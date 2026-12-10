@@ -35,6 +35,12 @@ import {
 } from '@/core/text/speechGroups'
 import { MediaSessionController } from '@/core/system/MediaSession'
 import { ScreenWakeLock } from '@/core/system/ScreenWakeLock'
+import type { RealLoadResult } from '@/core/system/LockScreenProbe'
+import {
+  describeFailure,
+  flightRecorder,
+  isDocumentHidden,
+} from '@/core/system/FlightRecorder'
 import { saveProgress } from '@/core/db/LibraryDB'
 import { canPrewarmAi, readPrewarmEnvironment } from '@/core/tts/prewarm'
 import {
@@ -238,12 +244,25 @@ export class ReaderController {
   private stageTapAbort: AbortController | null = null
 
   private readonly handleVisibility = () => {
+    flightRecorder.record(
+      document.visibilityState === 'hidden' ? 'page:hidden' : 'page:visible',
+      {
+        playing: this.isPlaying,
+        loading: this.isLoading,
+        engine: this.activeEngine,
+        lang: this.activeLang,
+        chapter: this.chapterIndex,
+        sentence: this.sentenceIndex,
+        ...this.sinkState(),
+      },
+    )
     if (document.visibilityState === 'hidden') {
       void this.saveNow()
       this.skipActiveEnglish()
       return
     }
     this.showEnglishSkipNotice()
+    this.aiSpeech.restoreMedia()
     this.verifyPlayback()
   }
 
@@ -556,6 +575,65 @@ export class ReaderController {
 
   cancelVoicePreview(): void {
     if (!this.isPlaying) this.speech.cancel()
+  }
+
+  private sinkState(): {
+    sinkMode: MediaSinkDiagnostics['mode'] | null
+    sinkState: MediaSinkDiagnostics['state'] | null
+    lastError: string | null
+  } {
+    const diagnostics = (
+      this.aiSpeech as unknown as {
+        sinkDiagnostics?: MediaSinkDiagnostics
+      }
+    ).sinkDiagnostics
+    return {
+      sinkMode: diagnostics?.mode ?? null,
+      sinkState: diagnostics?.state ?? null,
+      lastError: diagnostics?.lastError ?? null,
+    }
+  }
+
+  async runLockScreenRealLoadProbe(): Promise<RealLoadResult> {
+    const startedWall = Date.now()
+    const unavailable = (reason: string): RealLoadResult => ({
+      available: false,
+      ok: false,
+      reason,
+      synthMs: null,
+      startLatencyMs: null,
+      gapSwitchMs: null,
+      steps: [{ name: 'unavailable', at: Date.now(), detail: reason }],
+      startedWall,
+      endedWall: Date.now(),
+    })
+    if (this.destroyed) return unavailable('阅读器已关闭。')
+    if (this.isPlaying) return unavailable('正在朗读，无法进行真实负载自检。')
+    if (!this.aiStatus.supported) {
+      return unavailable('当前浏览器不支持离线音色。')
+    }
+    const voice = this.ai.getVoice(this.settings.aiVoiceId)
+    if (voice?.modelType !== 'matcha') {
+      return unavailable('当前音色不是山岚，无法测试真实合成。')
+    }
+    if (!this.aiSpeech.initialized) {
+      return unavailable('离线音色尚未初始化，请先朗读几秒再测试。')
+    }
+
+    const unit = this.currentUnit()
+    const next = this.nextUnit()
+    const stamp = Date.now().toString(36).slice(-4)
+    const first = (unit?.speechText ?? '山岚语音锁屏真实负载自检。')
+      .replace(/\s+/g, '')
+      .slice(0, 28)
+    const second = (next?.speechText ?? '这是第二段真实合成语音。')
+      .replace(/\s+/g, '')
+      .slice(0, 28)
+    return this.aiSpeech.probeMediaSwitching(
+      [`${first}，自检第${stamp}轮。`, `${second}，切换第${stamp}轮。`],
+      90,
+      18_000,
+    )
   }
 
   setSettings(next: ReaderSettings): void {
@@ -1339,6 +1417,7 @@ export class ReaderController {
     this.clearChunkGap()
     this.resetActivePlan()
     this.batch = null
+    if (!this.restarting) this.interruptRestarts = 0
     this.restarting = false
     this.isLoading = true
 
@@ -1463,9 +1542,38 @@ export class ReaderController {
       }
       if (!entries.length || !lang) throw new Error('当前句子不适合连续播放。')
 
+      const waitStart = Date.now()
+      const firstCached = this.aiSpeech.hasClip(entries[0]!.request)
+      flightRecorder.record('batch:wait-start', {
+        entries: entries.length,
+        firstCached,
+        hidden: isDocumentHidden(),
+        ...this.sinkState(),
+        silentGapRisk:
+          !firstCached && this.sinkState().sinkState === 'idle',
+      })
+      if (!firstCached) {
+        this.aiSpeech.keepAlive()
+        flightRecorder.record('batch:keepalive', {
+          reason: 'first-clip-cache-miss',
+          hidden: isDocumentHidden(),
+          ...this.sinkState(),
+        })
+      }
+
       if (lang === 'zh') await this.ensureAiReady()
       else await this.ensureEnglishAiReady()
-      if (!current()) return
+      if (!current()) {
+        flightRecorder.record('batch:wait-abandoned', {
+          elapsedMs: Date.now() - waitStart,
+        })
+        return
+      }
+      flightRecorder.record('batch:ready', {
+        elapsedMs: Date.now() - waitStart,
+        hidden: isDocumentHidden(),
+        ...this.sinkState(),
+      })
 
       const clips: BatchClip[] = []
       const positions: number[] = []
@@ -1474,12 +1582,20 @@ export class ReaderController {
         // Only extend with clips that already exist: synthesizing more would
         // delay the sentence the listener is waiting for.
         if (clips.length > 0 && !this.aiSpeech.hasClip(entry.request)) break
+        if (!this.aiSpeech.hasClip(entry.request)) this.aiSpeech.keepAlive()
         const buffer = await this.aiSpeech.requestClip(entry.request)
         if (!current()) return
         clips.push({ buffer, gapAfterMs: entry.gapAfterMs })
         positions.push(entry.position)
       }
       if (!clips.length) throw new Error('离线音色没有返回音频。')
+      flightRecorder.record('batch:clips', {
+        clips: clips.length,
+        elapsedMs: Date.now() - waitStart,
+        firstCached,
+        hidden: isDocumentHidden(),
+        ...this.sinkState(),
+      })
 
       const built = this.aiSpeech.buildBatch(
         clips,
@@ -1488,8 +1604,14 @@ export class ReaderController {
       )
       if (!current()) return
       this.playBatch(built, positions, lang, generation)
-    } catch {
+    } catch (error) {
       if (!current()) return
+      const failure = describeFailure(error)
+      flightRecorder.record('batch:failed', {
+        error: failure.name,
+        message: failure.message,
+        hidden: isDocumentHidden(),
+      })
       // The per-sentence chain already knows how to report and fall back.
       this.speakUnits()
     }
@@ -1569,6 +1691,7 @@ export class ReaderController {
       this.sentenceIndex = unit.start
       this.sentenceEndIndex = unit.end
     }
+    this.interruptRestarts = 0
     this.advanceToNextSentence()
   }
 
@@ -1589,7 +1712,14 @@ export class ReaderController {
   private handlePlaybackInterrupt(generation: number): void {
     if (this.destroyed || !this.isPlaying) return
     if (generation !== this.playbackGeneration) return
-    if (this.aiSpeech.resume()) return
+    const resumed = this.aiSpeech.resume()
+    flightRecorder.record('reader:interrupt', {
+      resumed,
+      hidden: isDocumentHidden(),
+      ...this.sinkState(),
+      restarts: this.interruptRestarts,
+    })
+    if (resumed) return
     this.restartAfterInterrupt(generation)
   }
 
@@ -1598,6 +1728,11 @@ export class ReaderController {
     if (generation !== this.playbackGeneration) return
     if (this.interruptRestarts >= MAX_INTERRUPT_RESTARTS) return
     this.interruptRestarts += 1
+    flightRecorder.record('reader:restart', {
+      restart: this.interruptRestarts,
+      hidden: isDocumentHidden(),
+      ...this.sinkState(),
+    })
     this.restarting = true
     this.batch = null
     this.speakCurrent()
@@ -1900,6 +2035,7 @@ export class ReaderController {
             onStart,
             onEnd: () => {
               if (generation !== this.playbackGeneration || !this.isPlaying) return
+              this.interruptRestarts = 0
               advance()
             },
             onError: (message) => {
@@ -1943,6 +2079,7 @@ export class ReaderController {
           onStart,
           onEnd: () => {
             if (generation !== this.playbackGeneration || !this.isPlaying) return
+            this.interruptRestarts = 0
             advance()
           },
           onError: (message) => {
@@ -2296,6 +2433,13 @@ export class ReaderController {
 
   private fallbackFromAi(reason: string): void {
     if (this.destroyed) return
+    flightRecorder.record('reader:ai-fallback', {
+      reason,
+      hidden: isDocumentHidden(),
+      ...this.sinkState(),
+      engine: this.activeEngine,
+      lang: this.activeLang,
+    })
     this.aiFallback = true
     this.releaseAiRuntime()
     const notice = /[。！？!?]$/.test(reason) ? reason : `${reason}。`

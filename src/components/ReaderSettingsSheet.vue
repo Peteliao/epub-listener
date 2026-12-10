@@ -9,6 +9,12 @@ import type { BookLexiconStatus } from '@/core/tts/BookLexiconService'
 import { isIOSDevice } from '@/core/tts/systemVoice'
 import type { ReaderDiagnostics } from '@/core/player/ReaderController'
 import type { MediaSinkDiagnostics } from '@/core/tts/MediaAudioSink'
+import {
+  detectDisplayMode,
+  flightRecorder,
+  type FlightRecorderEvent,
+} from '@/core/system/FlightRecorder'
+import type { RealLoadResult } from '@/core/system/LockScreenProbe'
 import type {
   PausePreset,
   ReaderSettings,
@@ -32,6 +38,7 @@ const props = defineProps<{
   diagnostics: ReaderDiagnostics | null
   buildId: string
   reportCount: number
+  runRealLoad?: () => Promise<RealLoadResult>
 }>()
 
 const emit = defineEmits<{
@@ -511,6 +518,64 @@ function sinkLabel(sink: MediaSinkDiagnostics): string {
   const base = `${mode} · ${state}${recoveries}${stalls}${stale}`
   return sink.lastError ? `${base} · ${sink.lastError}` : base
 }
+
+const flightCopied = ref(false)
+const flightShowRaw = ref(false)
+const flightRaw = ref('')
+const flightEvents = computed<FlightRecorderEvent[]>(() => {
+  void props.diagnostics
+  return flightRecorder.snapshot().slice(-12)
+})
+let flightCopyTimer: number | null = null
+
+function flightReport(): string {
+  return flightRecorder.formatReport({
+    buildId: props.buildId,
+  })
+}
+
+async function copyFlightRecorder(): Promise<void> {
+  const text = flightReport()
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+    await navigator.clipboard.writeText(text)
+    flightCopied.value = true
+    flightShowRaw.value = false
+    if (flightCopyTimer !== null) window.clearTimeout(flightCopyTimer)
+    flightCopyTimer = window.setTimeout(() => {
+      flightCopied.value = false
+      flightCopyTimer = null
+    }, 2400)
+  } catch {
+    flightRaw.value = text
+    flightShowRaw.value = true
+    emit('notice', '无法写入剪贴板，请长按下方文本手动复制。')
+  }
+}
+
+function clearFlightRecorder(): void {
+  flightRecorder.clear()
+  flightCopied.value = false
+  flightShowRaw.value = false
+  flightRaw.value = ''
+}
+
+function selectFlightRaw(event: FocusEvent): void {
+  const target = event.target
+  if (target instanceof HTMLTextAreaElement) target.select()
+}
+
+function flightLine(event: FlightRecorderEvent): string {
+  const time = new Date(event.t)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const clock = `${pad(time.getHours())}:${pad(time.getMinutes())}:${pad(
+    time.getSeconds(),
+  )}`
+  const detail = event.d ? ` ${JSON.stringify(event.d)}` : ''
+  return `${clock} ${event.k}${detail}`
+}
+
+const flightMode = computed(() => detectDisplayMode())
 
 function engineLabel(engine: ReaderSettings['engine'] | null): string {
   if (!engine) return '待命'
@@ -1368,8 +1433,56 @@ function removeEnglishPack(): void {
             <span class="diag-row__value">{{ row.value }}</span>
           </div>
           <p v-if="!diagnostics" class="setting__note">
-            开始朗读后这里会显示实时数据。
+            开始朗读后会显示实时数据。
           </p>
+        </div>
+
+        <div v-if="showDiagnostics" class="flight">
+          <div class="flight__head">
+            <div>
+              <strong class="flight__title">断播黑匣子</strong>
+              <span class="flight__meta">
+                {{ flightMode }} · {{ flightEvents.length }} 条最近事件
+              </span>
+            </div>
+            <div class="flight__actions">
+              <button
+                type="button"
+                class="voice-refresh"
+                @click="copyFlightRecorder"
+              >
+                {{ flightCopied ? '已复制' : '复制黑匣子' }}
+              </button>
+              <button
+                type="button"
+                class="voice-refresh"
+                @click="clearFlightRecorder"
+              >
+                清空
+              </button>
+            </div>
+          </div>
+          <p class="setting__note">
+            日常听书会自动记录锁屏/解锁、起播耗时、合成等待、保活切换、中断/自愈原因与 WebAudio 降级现场，最多保留 240 条。
+          </p>
+          <details class="flight__details">
+            <summary>最近事件</summary>
+            <p
+              v-for="(event, index) in flightEvents"
+              :key="`${event.t}-${index}`"
+              class="flight__line"
+            >
+              {{ flightLine(event) }}
+            </p>
+          </details>
+          <textarea
+            v-if="flightShowRaw"
+            class="flight__raw"
+            readonly
+            rows="12"
+            :value="flightRaw"
+            @focus="selectFlightRaw"
+          ></textarea>
         </div>
 
         <template v-if="labMode && showDiagnostics">
@@ -1486,6 +1599,7 @@ function removeEnglishPack(): void {
           v-if="showDiagnostics"
           :is-playing="isPlaying"
           :build-id="buildId"
+          :run-real-load="runRealLoad"
           @notice="emit('notice', $event)"
         />
       </section>
@@ -2104,6 +2218,73 @@ function removeEnglishPack(): void {
   text-align: right;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+
+.flight {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--app-line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--app-fg) 3%, transparent);
+}
+
+.flight__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.flight__title {
+  display: block;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+}
+
+.flight__meta {
+  display: block;
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--app-muted);
+}
+
+.flight__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.flight__details {
+  margin-top: 10px;
+  font-size: 10.5px;
+  color: var(--app-muted);
+}
+
+.flight__details summary {
+  cursor: pointer;
+}
+
+.flight__line {
+  margin: 5px 0 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.flight__raw {
+  width: 100%;
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--app-line);
+  border-radius: 10px;
+  background: var(--app-bg);
+  color: var(--app-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  line-height: 1.6;
+  resize: vertical;
 }
 
 .lab-block {

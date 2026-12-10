@@ -35,6 +35,7 @@ import {
   type ReaderDiagnostics,
   type ReaderState,
 } from '@/core/player/ReaderController'
+import type { RealLoadResult } from '@/core/system/LockScreenProbe'
 import {
   stopListeningTracking,
   updateListeningContext,
@@ -162,6 +163,25 @@ const buildLabel = computed(() => appBuildId.value || '开发版')
 
 function refreshDiagnostics(): void {
   diagnostics.value = controller.value?.getDiagnostics() ?? null
+}
+
+function runRealLoadProbe(): Promise<RealLoadResult> {
+  const instance = controller.value
+  if (!instance) {
+    const now = Date.now()
+    return Promise.resolve({
+      available: false,
+      ok: false,
+      reason: '阅读器尚未就绪。',
+      synthMs: null,
+      startLatencyMs: null,
+      gapSwitchMs: null,
+      steps: [],
+      startedWall: now,
+      endedWall: Date.now(),
+    })
+  }
+  return instance.runLockScreenRealLoadProbe()
 }
 
 function stopDiagnostics(): void {
@@ -1028,6 +1048,7 @@ onBeforeUnmount(() => {
       :diagnostics="diagnostics"
       :build-id="buildLabel"
       :report-count="reportCount"
+      :run-real-load="runRealLoadProbe"
       @close="closeSettings"
       @patch="patchSettings"
       @reset-speech="resetSpeechSettings"

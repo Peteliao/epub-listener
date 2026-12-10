@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MediaAudioSink } from '../src/core/tts/MediaAudioSink'
+import {
+  MediaAudioSink,
+  createKeepAliveSamples,
+} from '../src/core/tts/MediaAudioSink'
 
 let urlSeq = 0
 
@@ -121,7 +124,7 @@ describe('MediaAudioSink', () => {
     vi.restoreAllMocks()
   })
 
-  it('primes a looped silent element inside the start gesture', () => {
+  it('primes a looped keep-alive element inside the start gesture', () => {
     const sink = new MediaAudioSink()
     sink.unlock()
 
@@ -236,13 +239,15 @@ describe('MediaAudioSink', () => {
     expect(sink.diagnostics.state).toBe('idle')
   })
 
-  it('falls back to WebAudio when the element rejects playback', async () => {
+  it('falls back to WebAudio when a visible speech clip rejects playback', async () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    sink.prepareSpeech()
     vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
       new Error('blocked'),
     )
 
-    const sink = new MediaAudioSink()
-    sink.unlock()
+    sink.playBuffer(fakeBuffer(), {})
     await vi.waitFor(() => {
       expect(sink.diagnostics.mode).toBe('webaudio')
     })
@@ -586,6 +591,55 @@ describe('MediaAudioSink', () => {
     expect(revoked.length).toBeGreaterThan(0)
     for (const url of played.slice(-3)) expect(revoked).not.toContain(url)
     sink.stop()
+  })
+
+  it('builds a non-zero, seamless, inaudible keep-alive tone', () => {
+    const samples = createKeepAliveSamples(22050, 1000)
+    const peak = Math.max(...Array.from(samples, (value) => Math.abs(value)))
+    const dbfs = 20 * Math.log10(peak)
+
+    expect(samples).toHaveLength(22050)
+    expect(dbfs).toBeGreaterThanOrEqual(-75)
+    expect(dbfs).toBeLessThanOrEqual(-72)
+    expect(samples.every((value) => value !== 0)).toBe(true)
+    expect(Math.abs(samples[0]! - samples[samples.length - 1]!)).toBeLessThan(
+      1e-4,
+    )
+  })
+
+  it('never degrades the media channel when keep-alive playback fails', async () => {
+    const sink = new MediaAudioSink()
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
+      new Error('keepalive-blocked'),
+    )
+    sink.unlock()
+    await vi.waitFor(() => {
+      expect(sink.diagnostics.lastError).toBe('keepalive-blocked')
+    })
+
+    expect(sink.diagnostics.mode).toBe('media')
+    expect(sink.diagnostics.state).toBe('idle')
+    sink.stop()
+  })
+
+  it('keeps the media channel when speech fails while the page is hidden', async () => {
+    const visibility = vi
+      .spyOn(document, 'visibilityState', 'get')
+      .mockReturnValue('hidden')
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    sink.prepareSpeech()
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValue(
+      new Error('NotAllowedError'),
+    )
+
+    sink.playBuffer(fakeBuffer(), { onError: vi.fn() })
+    await vi.waitFor(() => {
+      expect(sink.diagnostics.lastError).toBe('NotAllowedError')
+    })
+    expect(sink.diagnostics.mode).toBe('media')
+    sink.stop()
+    visibility.mockRestore()
   })
 
   it('revives a clip that iOS never actually started', () => {

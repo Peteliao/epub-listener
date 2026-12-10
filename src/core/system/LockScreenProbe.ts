@@ -43,6 +43,7 @@ export type ProbeVerdictCode =
   | 'js-frozen'
   | 'chain-blocked'
   | 'worker-frozen'
+  | 'real-load-failed'
   | 'incomplete'
   | 'unsupported'
 
@@ -66,10 +67,31 @@ export interface ProbeEvidence {
   sessions: ProbeSession[]
 }
 
+export interface RealLoadStep {
+  name: string
+  at: number
+  detail?: string
+}
+
+export interface RealLoadResult {
+  available: boolean
+  ok: boolean
+  reason: string
+  synthMs: number | null
+  startLatencyMs: number | null
+  gapSwitchMs: number | null
+  steps: RealLoadStep[]
+  startedWall: number
+  endedWall: number
+}
+
+export type RealLoadRunner = () => Promise<RealLoadResult>
+
 export interface ProbeResult {
   verdict: ProbeVerdict
   evidence: ProbeEvidence
   session: ProbeSession | null
+  realLoad: RealLoadResult | null
   events: ProbeEventLog[]
   report: string
 }
@@ -85,6 +107,7 @@ export interface ProbeSnapshot {
   timerTicks: number
   workerTicks: number
   workerJob: ProbeJobState
+  realLoad: RealLoadResult | null
   events: ProbeEventLog[]
   result: ProbeResult | null
   error: string | null
@@ -170,7 +193,10 @@ export function pickProbeSession(
  * and the worker are judged separately: the media pipeline can keep playing
  * while the page is frozen, and the worker can stop while both still run.
  */
-export function analyzeProbeEvidence(evidence: ProbeEvidence): ProbeVerdict {
+export function analyzeProbeEvidence(
+  evidence: ProbeEvidence,
+  realLoad: RealLoadResult | null = null,
+): ProbeVerdict {
   if (!evidence.audioSupported) {
     return {
       code: 'unsupported',
@@ -332,6 +358,29 @@ export function analyzeProbeEvidence(evidence: ProbeEvidence): ProbeVerdict {
     }
   }
 
+  if (realLoad) {
+    if (!realLoad.available) {
+      return {
+        code: 'incomplete',
+        title: '预加载链路通过，真实负载未测',
+        detail: `A/B 长音频续播通过，但真实合成检测没有执行：${realLoad.reason}`,
+      }
+    }
+    if (!realLoad.ok) {
+      return {
+        code: 'real-load-failed',
+        title: '真实朗读链路失败',
+        detail: `A/B 长音频续播通过，但锁屏下真实合成 + speech→gap→speech 切换失败：${realLoad.reason}`,
+      }
+    }
+    return {
+      code: 'ok',
+      title: '全链路通过',
+      detail:
+        '锁屏后媒体继续播放，主线程与 Worker 正常，真实山岚合成与 speech→gap→speech 连续切换也通过。',
+    }
+  }
+
   return {
     code: 'ok',
     title: '全链路通过',
@@ -373,6 +422,7 @@ function buildProbeReport(
   verdict: ProbeVerdict,
   evidence: ProbeEvidence,
   session: ProbeSession | null,
+  realLoad: RealLoadResult | null,
   events: ProbeEventLog[],
   context: { startedWall: number; buildId: string },
 ): string {
@@ -435,6 +485,34 @@ function buildProbeReport(
             : '未在锁屏期间发起'
       }`,
     )
+  }
+
+  if (realLoad) {
+    const state = realLoad.available
+      ? realLoad.ok
+        ? '通过'
+        : '失败'
+      : '未执行'
+    lines.push(
+      `真实负载: ${state}${realLoad.reason ? ` · ${realLoad.reason}` : ''}`,
+    )
+    if (realLoad.synthMs !== null) {
+      lines.push(`真实合成: ${(realLoad.synthMs / 1000).toFixed(1)} s`)
+    }
+    if (realLoad.startLatencyMs !== null) {
+      lines.push(`真实起播: ${Math.round(realLoad.startLatencyMs)} ms`)
+    }
+    if (realLoad.gapSwitchMs !== null) {
+      lines.push(`真实切段: ${Math.round(realLoad.gapSwitchMs)} ms`)
+    }
+    for (const step of realLoad.steps) {
+      const offset = ((step.at - realLoad.startedWall) / 1000).toFixed(1)
+      lines.push(
+        `  +${offset}s ${step.name}${step.detail ? ` · ${step.detail}` : ''}`,
+      )
+    }
+  } else if (evidence.bEndedWall !== null) {
+    lines.push('真实负载: 未执行')
   }
 
   lines.push('', '事件:')
@@ -552,6 +630,10 @@ export class LockScreenProbe {
   private result: ProbeResult | null = null
   private error: string | null = null
   private buildId = ''
+  private realLoadRunner: RealLoadRunner | null = null
+  private realLoad: RealLoadResult | null = null
+  private realLoadStartedWall: number | null = null
+  private realLoadPromise: Promise<void> | null = null
 
   private mediaSessionSaved = false
   private savedMetadata: MediaMetadata | null = null
@@ -581,6 +663,7 @@ export class LockScreenProbe {
       timerTicks: this.timerTickCount,
       workerTicks: this.workerTickCount,
       workerJob: this.workerJob,
+      realLoad: this.realLoad,
       events: this.events.slice(-12),
       result: this.result,
       error: this.error,
@@ -602,9 +685,10 @@ export class LockScreenProbe {
     return this.result?.report ?? ''
   }
 
-  start(): void {
+  start(options: { realLoad?: RealLoadRunner } = {}): void {
     if (this.phase === 'running') return
 
+    this.realLoadRunner = options.realLoad ?? null
     this.teardown()
     this.resetState()
 
@@ -619,6 +703,7 @@ export class LockScreenProbe {
         verdict,
         evidence: emptyEvidence(),
         session: null,
+        realLoad: null,
         events: [],
         report: `书声 · 锁屏自检\n结论: ${verdict.title}\n说明: ${verdict.detail}`,
       }
@@ -714,9 +799,26 @@ export class LockScreenProbe {
       this.drainTimer = window.setTimeout(() => {
         this.drainTimer = null
         if (this.phase !== 'running' || this.hidden) return
-        this.finalize('visible')
+        this.finalizeAfterRealLoad(Date.now() + 12_000)
       }, VISIBLE_DRAIN_MS)
     }
+  }
+
+  private finalizeAfterRealLoad(deadline: number): void {
+    if (this.phase !== 'running' || this.hidden) return
+    if (this.realLoad || !this.realLoadPromise) {
+      this.finalize('visible')
+      return
+    }
+    if (Date.now() >= deadline) {
+      this.finalize('visible')
+      return
+    }
+    this.clearDrainTimer()
+    this.drainTimer = window.setTimeout(() => {
+      this.drainTimer = null
+      this.finalizeAfterRealLoad(deadline)
+    }, 250)
   }
 
   private refreshAudioTime(): void {
@@ -835,6 +937,67 @@ export class LockScreenProbe {
     this.bEndedWall = wall
     this.log('audio:B:ended', `visibility=${document.visibilityState}`)
     this.notify()
+    if (
+      document.visibilityState === 'hidden' &&
+      this.realLoadRunner &&
+      !this.realLoadPromise
+    ) {
+      void this.runRealLoad()
+    }
+  }
+
+  private runRealLoad(): void {
+    const runner = this.realLoadRunner
+    if (!runner || this.phase !== 'running') return
+
+    this.realLoadStartedWall = Date.now()
+    this.log('real:start', `visibility=${document.visibilityState}`)
+    this.stopAudio()
+    const startedWall = this.realLoadStartedWall
+    const timeout = window.setTimeout(() => {
+      if (this.realLoad || this.phase !== 'running') return
+      this.realLoad = {
+        available: true,
+        ok: false,
+        reason: '真实负载检测超时，未在锁屏期间完成。',
+        synthMs: null,
+        startLatencyMs: null,
+        gapSwitchMs: null,
+        steps: [],
+        startedWall,
+        endedWall: Date.now(),
+      }
+      this.log('real:timeout')
+      this.notify()
+    }, 20_000)
+
+    const task = (async () => {
+      try {
+        const result = await runner()
+        if (this.phase !== 'running') return
+        this.realLoad = result
+        this.log('real:done', result.ok ? '通过' : result.reason || '失败')
+      } catch (error) {
+        if (this.phase !== 'running') return
+        const message = errorMessage(error)
+        this.realLoad = {
+          available: true,
+          ok: false,
+          reason: message,
+          synthMs: null,
+          startLatencyMs: null,
+          gapSwitchMs: null,
+          steps: [],
+          startedWall,
+          endedWall: Date.now(),
+        }
+        this.log('real:error', message)
+      }
+    })().finally(() => {
+      window.clearTimeout(timeout)
+      this.notify()
+    })
+    this.realLoadPromise = task
   }
 
   private handleAudioEvent = (name: string): void => {
@@ -1004,15 +1167,16 @@ export class LockScreenProbe {
     this.restoreMediaSession()
 
     const evidence = this.buildEvidence()
-    const verdict = analyzeProbeEvidence(evidence)
+    const verdict = analyzeProbeEvidence(evidence, this.realLoad)
     const session = pickProbeSession(evidence.sessions, evidence.aEndedWall)
     this.log('probe:finish', `${reason} · ${verdict.title}`)
     this.result = {
       verdict,
       evidence,
       session,
+      realLoad: this.realLoad,
       events: this.events.slice(),
-      report: buildProbeReport(verdict, evidence, session, this.events, {
+      report: buildProbeReport(verdict, evidence, session, this.realLoad, this.events, {
         startedWall: this.startedWall,
         buildId: this.buildId,
       }),
@@ -1206,6 +1370,9 @@ export class LockScreenProbe {
     this.workerTickTimes = []
     this.result = null
     this.error = null
+    this.realLoad = null
+    this.realLoadStartedWall = null
+    this.realLoadPromise = null
   }
 }
 
