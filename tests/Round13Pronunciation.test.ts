@@ -48,13 +48,16 @@ describe('2026-11-29 第十三轮：警方 / 立刻 / 解法', () => {
     })
   })
 
-  it('「立刻」去掉静音边界，改用词内无缝拼接且保持幂等', async () => {
+  it('「立刻」去掉静音边界，长句词内无缝且短句不拆', async () => {
     const assets = await loadMatchaAssets()
     const frontend = await loadFrontendSpeech()
     expect(overlay.get('立刻')).toBe('li4 ke4')
     expect(SEAMLESS_UTTERANCE_RESET_RULES).toContainEqual({ word: '立刻', after: 1 })
     const prepared = prepareFrontendSpeechText(POLICE_SENTENCE, overlayText, frontend).speechText
-    expect(prepared).toContain(`警方${WORD_BOUNDARY}立${SEAMLESS_UTTERANCE_RESET}刻`)
+    expect(prepared).toContain(`${WORD_BOUNDARY}立${SEAMLESS_UTTERANCE_RESET}刻`)
+    // One-Han lead must not split inside 立刻: 立 would become a swallowed tail.
+    const short = prepareFrontendSpeechText('你立刻就会明白。', overlayText, frontend).speechText
+    expect(short).not.toContain(`立${SEAMLESS_UTTERANCE_RESET}刻`)
     expect(prepared).not.toContain(UTTERANCE_RESET)
     expect(preparePronunciationText(prepared, overlayProtectedWords(overlayText))).toBe(prepared)
     expect(readingAt(POLICE_SENTENCE, '立', 1, assets.effective).phone).toBe('li4')

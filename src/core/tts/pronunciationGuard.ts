@@ -35,6 +35,13 @@ const SEAMLESS_LEAD_BLOCKED_BEFORE: Readonly<Record<string, string>> = Object.fr
   递给: '传投邮快呈转交',
 })
 
+// 立刻 keeps its word-internal split for normal sentences, but a one-Han lead
+// leaves 立 as the final syllable of a two-syllable part and WASM swallows it
+// (33ms in CI). Require two Han before the word before splitting inside it.
+const SEAMLESS_INTERNAL_MIN_PREFIX_HAN: Readonly<Record<string, number>> = Object.freeze({
+  立刻: 2,
+})
+
 export interface SeamlessUtteranceResetRule {
   readonly word: string
   readonly after: number
@@ -221,6 +228,24 @@ function leadSeamIndex(
   return han >= 2 ? insertion : -1
 }
 
+/** Han seen before `index` in the same utterance, skipping word boundaries. */
+function prefixHanCount(
+  source: string,
+  offsets: readonly number[],
+  index: number,
+): number {
+  const position = offsets.indexOf(index)
+  let count = 0
+  for (let cursor = position - 1; cursor >= 0; cursor -= 1) {
+    const char = source.slice(offsets[cursor]!, offsets[cursor + 1] ?? source.length)
+    if (char === WORD_BOUNDARY) continue
+    if (char === UTTERANCE_RESET || char === DIALOGUE_RESET
+      || char === LONG_CLAUSE_RESET || char === SEAMLESS_UTTERANCE_RESET) break
+    if (HAN.test(char)) count += 1
+  }
+  return count
+}
+
 /** Splits registered fused words for independent synthesis without a pause. */
 export function applySeamlessUtteranceResets(
   text: string,
@@ -249,6 +274,8 @@ export function applySeamlessUtteranceResets(
         if (insertion >= 0 && source[insertion] !== SEAMLESS_UTTERANCE_RESET) insertions.push(insertion)
         continue
       }
+      const minPrefix = SEAMLESS_INTERNAL_MIN_PREFIX_HAN[rule.word] ?? 0
+      if (minPrefix > 0 && prefixHanCount(source, offsets, index) < minPrefix) continue
       const split = index + wordChars.slice(0, rule.after).join('').length
       if (source[split] !== SEAMLESS_UTTERANCE_RESET) insertions.push(split)
     }

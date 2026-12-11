@@ -182,15 +182,25 @@ function joinParts(rendered, rate) {
 
 function seamlessPcmPlan(group, assets) {
   const parts = group.seamlessParts.map((text) => planTokenStream(text, assets))
-  const tokens = parts.flatMap((part) => part.tokens)
-  if (JSON.stringify(tokens) !== JSON.stringify(group.stream.tokens)) {
+  // planTargetGroup() narrows `stream` to the part that owns the word. A
+  // pre-word seam (after=0) therefore has a target part index; earlier rules
+  // split inside the word and used the merged view. Keep that mapping explicit
+  // so a contribution index points at the right part's token.
+  const focusIndexes = Number.isInteger(group.seamlessPartIndex)
+    && group.seamlessPartIndex >= 0
+    ? [group.seamlessPartIndex]
+    : parts.map((_, partIndex) => partIndex)
+  const focusTokens = focusIndexes.flatMap((partIndex) => parts[partIndex].tokens)
+  if (JSON.stringify(focusTokens) !== JSON.stringify(group.stream.tokens)) {
     throw new Error(`无缝分段 token 与合并视图不一致：${group.text}`)
   }
   const locations = new Map()
   let offset = 0
-  parts.forEach((part, partIndex) => {
-    part.tokens.forEach((_, tokenIndex) => locations.set(offset + tokenIndex, { partIndex, tokenIndex }))
-    offset += part.tokens.length
+  focusIndexes.forEach((partIndex) => {
+    parts[partIndex].tokens.forEach((_, tokenIndex) => {
+      locations.set(offset + tokenIndex, { partIndex, tokenIndex })
+    })
+    offset += parts[partIndex].tokens.length
   })
   return { parts, locations }
 }

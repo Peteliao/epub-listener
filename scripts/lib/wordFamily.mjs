@@ -50,8 +50,9 @@ export function isBlockedNameEntityTail(title, next) {
   return title === '老' && BLOCKED_AFTER_LAO.includes(next)
 }
 
-// Mirror of SEAMLESS_LEAD_BLOCKED_BEFORE in pronunciationGuard.ts.
+// Mirror of SEAMLESS_LEAD_* in pronunciationGuard.ts.
 const SEAMLESS_LEAD_BLOCKED_BEFORE = Object.freeze({ 递给: '传投邮快呈转交' })
+const SEAMLESS_INTERNAL_MIN_PREFIX_HAN = Object.freeze({ 立刻: 2 })
 
 function codePointOffsets(text) {
   const offsets = []
@@ -298,6 +299,19 @@ function leadSeamIndex(source, offsets, index, word) {
   return han >= 2 ? insertion : -1
 }
 
+function prefixHanCount(source, offsets, index) {
+  const position = offsets.indexOf(index)
+  let count = 0
+  for (let cursor = position - 1; cursor >= 0; cursor -= 1) {
+    const char = source.slice(offsets[cursor], offsets[cursor + 1] ?? source.length)
+    if (char === WORD_BOUNDARY) continue
+    if (char === UTTERANCE_RESET || char === DIALOGUE_RESET
+      || char === LONG_CLAUSE_RESET || char === SEAMLESS_UTTERANCE_RESET) break
+    if (HAN.test(char)) count += 1
+  }
+  return count
+}
+
 export function applySeamlessUtteranceResets(text, rules) {
   const source = String(text)
   if (!source) return source
@@ -320,6 +334,8 @@ export function applySeamlessUtteranceResets(text, rules) {
         if (insertion >= 0 && source[insertion] !== SEAMLESS_UTTERANCE_RESET) insertions.push(insertion)
         continue
       }
+      const minPrefix = SEAMLESS_INTERNAL_MIN_PREFIX_HAN[rule.word] ?? 0
+      if (minPrefix > 0 && prefixHanCount(source, offsets, index) < minPrefix) continue
       const split = index + wordChars.slice(0, rule.after).join('').length
       if (source[split] !== SEAMLESS_UTTERANCE_RESET) insertions.push(split)
     }
