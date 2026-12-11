@@ -115,7 +115,7 @@ describe('运行时文本镜像与真实 guard 逐字一致', () => {
   it('跨无缝拼接的目标词保留为同一声学组', async () => {
     const wf = await loadWordFamily()
     const lists = wf.loadWordLists()
-    const segments = wf.appSegments('你立刻就会明白。', '立刻', lists)
+    const segments = wf.appSegments('大家立刻就会明白。', '立刻', lists)
     expect(segments).toHaveLength(1)
     expect(segments[0].text).toContain(`立${SEAMLESS_UTTERANCE_RESET}刻`)
     expect(segments[0].seamlessParts).toHaveLength(2)

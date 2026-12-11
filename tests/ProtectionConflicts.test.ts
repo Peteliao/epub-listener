@@ -61,9 +61,9 @@ describe('2026-11-23 第十四轮：保护词重叠冲突矩阵', () => {
     expect(prepared).not.toContain(`${WORD_BOUNDARY}${WORD_BOUNDARY}`)
   })
 
-  it('立刻与明白各自完整，不清空句首保护', () => {
+  it('短句句首的立刻不拆，明白各自完整', () => {
     const prepared = prepare('立刻就会明白')
-    expect(prepared).toContain(`立${SEAMLESS_UTTERANCE_RESET}刻`)
+    expect(prepared).not.toContain(`立${SEAMLESS_UTTERANCE_RESET}刻`)
     expect(prepared).not.toContain(`立${WORD_BOUNDARY}刻`)
     expect(prepared).toContain(`${WORD_BOUNDARY}明白`)
   })

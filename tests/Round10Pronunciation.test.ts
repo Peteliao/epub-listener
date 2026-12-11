@@ -125,7 +125,7 @@ describe('2026-11-23 第十轮：运行时保护与审计镜像一致', () => {
     const lists = wf.loadWordLists()
     const dynamic = overlayProtectedWords(overlayText())
     for (const [sentence, word] of [
-      ['他立刻站了起来。', '立刻'],
+      ['大家立刻站了起来。', '立刻'],
       ['她说陪酒那行太辛苦。', '陪酒那行'],
     ] as const) {
       expect(preparePronunciationText(sentence, dynamic)).toContain(
