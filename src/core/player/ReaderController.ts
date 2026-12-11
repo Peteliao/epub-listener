@@ -79,9 +79,16 @@ const PREFETCH_CHUNKS = 3
 const PREWARM_DELAY_MS = 3000
 const SLOW_RTF_THRESHOLD = 0.8
 const SLOW_RTF_STREAK = 3
-/** Sentences merged into one media resource; more means fewer background swaps. */
-const BATCH_MAX_UNITS = 8
+/**
+ * Sentences merged into one media resource. A long batch used to produce a
+ * 7-clip / 90s WAV whose encoding blocked the main thread for ~144ms at the
+ * exact batch boundary; keep the media resource small enough to encode fast.
+ */
+const BATCH_MAX_UNITS = 4
+const BATCH_MAX_DURATION_SEC = 40
 const BATCH_PREFETCH_UNITS = 8
+/** Async cooldown before acting on an element-paused interrupt. */
+const INTERRUPT_RESUME_DELAYS_MS = [150, 400]
 /** Foreground check: a playing clip must advance within this window. */
 const HEALTH_CHECK_MS = 400
 const MAX_INTERRUPT_RESTARTS = 3
@@ -253,6 +260,8 @@ export class ReaderController {
   private leadStartAt: number | null = null
   private leadChars = 0
   private interruptRestarts = 0
+  private interruptResumeTimer: number | null = null
+  private interruptResumeAttempt = 0
   /** The next playback comes from a restart and must not renew the budget. */
   private restarting = false
   private healthTimer: number | null = null
@@ -998,6 +1007,7 @@ export class ReaderController {
     this.interruptRestarts = 0
     this.restarting = false
     this.clearHealthTimer()
+    this.clearInterruptResume()
     this.speech.cancel()
     this.aiSpeech.cancel()
     this.lastActiveEngine = this.activeEngine ?? this.lastActiveEngine
@@ -1155,6 +1165,7 @@ export class ReaderController {
     this.clearSentenceGap()
     this.clearChunkGap()
     this.clearHealthTimer()
+    this.clearInterruptResume()
     this.batch = null
     this.clearTransientUnits()
     this.leadStartPending = false
@@ -1690,6 +1701,7 @@ export class ReaderController {
     this.clearChunkGap()
     this.resetActivePlan()
     this.batch = null
+    this.clearInterruptResume()
     this.isLoading = true
     if (!this.pocketActive) {
       this.highlightCurrent({
@@ -1766,6 +1778,9 @@ export class ReaderController {
 
       const clips: BatchClip[] = []
       const positions: number[] = []
+      const playbackRate =
+        lang === 'zh' ? this.settings.rate : this.settings.rate * this.settings.englishRate
+      let mediaDurationSec = 0
       for (const entry of entries) {
         if (!current()) return
         // Only extend with clips that already exist: synthesizing more would
@@ -1774,14 +1789,32 @@ export class ReaderController {
         if (!this.aiSpeech.hasClip(entry.request)) this.aiSpeech.keepAlive()
         const buffer = await this.aiSpeech.requestClip(entry.request)
         if (!current()) return
+        const clipSec =
+          buffer.duration +
+          (entry.gapAfterMs / 1000) * (Number.isFinite(playbackRate) ? playbackRate : 1)
+        if (clips.length > 0 && mediaDurationSec + clipSec > BATCH_MAX_DURATION_SEC) {
+          break
+        }
         clips.push({ buffer, gapAfterMs: entry.gapAfterMs })
         positions.push(entry.position)
+        mediaDurationSec += clipSec
       }
       if (!clips.length) throw new Error('离线音色没有返回音频。')
       flightRecorder.record('batch:clips', {
         clips: clips.length,
+        mediaDurationSec: Math.round(mediaDurationSec * 10) / 10,
         elapsedMs: Date.now() - waitStart,
         firstCached,
+        hidden: isDocumentHidden(),
+        ...this.sinkState(),
+      })
+
+      // The previous batch has ended and the sink is idle here. Starting the
+      // keep-alive loop before WAV packing keeps iOS's audio session alive
+      // across the 100ms+ main-thread encode and the following src swap.
+      this.aiSpeech.keepAlive()
+      flightRecorder.record('batch:handoff-keepalive', {
+        clips: clips.length,
         hidden: isDocumentHidden(),
         ...this.sinkState(),
       })
@@ -1854,8 +1887,9 @@ export class ReaderController {
     if (index < 0 || index === batch.index) return
     batch.index = index
     // Reaching a new sentence proves the media channel still works, so the
-    // restart budget is restored.
+    // restart budget is restored and a pending resume is no longer needed.
     this.interruptRestarts = 0
+    this.clearInterruptResume()
 
     const unit = this.units[batch.positions[index]!]
     if (!unit) return
@@ -1881,6 +1915,7 @@ export class ReaderController {
       this.sentenceEndIndex = unit.end
     }
     this.interruptRestarts = 0
+    this.clearInterruptResume()
     this.advanceToNextSentence()
   }
 
@@ -1901,15 +1936,40 @@ export class ReaderController {
   private handlePlaybackInterrupt(generation: number): void {
     if (this.destroyed || !this.isPlaying) return
     if (generation !== this.playbackGeneration) return
-    const resumed = this.aiSpeech.resume()
+    // iOS can emit several pause events while a new src is still loading.
+    // A synchronous resume per event burns MAX_INTERRUPTS inside milliseconds;
+    // coalesce them and resume asynchronously with a short backoff instead.
+    if (this.interruptResumeTimer !== null) {
+      flightRecorder.record('reader:interrupt-coalesced', {
+        hidden: isDocumentHidden(),
+        ...this.sinkState(),
+        restarts: this.interruptRestarts,
+      })
+      return
+    }
+    const attempt = this.interruptResumeAttempt
+    const delayMs = INTERRUPT_RESUME_DELAYS_MS[
+      Math.min(attempt, INTERRUPT_RESUME_DELAYS_MS.length - 1)
+    ]!
+    this.interruptResumeAttempt = attempt + 1
     flightRecorder.record('reader:interrupt', {
-      resumed,
+      scheduledMs: delayMs,
+      attempt,
       hidden: isDocumentHidden(),
       ...this.sinkState(),
       restarts: this.interruptRestarts,
     })
-    if (resumed) return
-    this.restartAfterInterrupt(generation)
+    this.interruptResumeTimer = window.setTimeout(() => {
+      this.interruptResumeTimer = null
+      if (this.destroyed || !this.isPlaying) return
+      if (generation !== this.playbackGeneration) return
+      const resumed = this.aiSpeech.resume()
+      if (resumed) {
+        this.interruptResumeAttempt = 0
+        return
+      }
+      this.restartAfterInterrupt(generation)
+    }, delayMs)
   }
 
   private restartAfterInterrupt(generation: number): void {
@@ -2744,6 +2804,14 @@ export class ReaderController {
       window.clearTimeout(this.healthTimer)
       this.healthTimer = null
     }
+  }
+
+  private clearInterruptResume(): void {
+    if (this.interruptResumeTimer !== null) {
+      window.clearTimeout(this.interruptResumeTimer)
+      this.interruptResumeTimer = null
+    }
+    this.interruptResumeAttempt = 0
   }
 
   /**

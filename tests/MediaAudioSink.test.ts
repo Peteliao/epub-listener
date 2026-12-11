@@ -71,6 +71,13 @@ function media(audio: HTMLAudioElement): FakeMedia {
   return state
 }
 
+function setReadyState(audio: HTMLAudioElement, readyState: number): void {
+  Object.defineProperty(audio, 'readyState', {
+    configurable: true,
+    get: () => readyState,
+  })
+}
+
 /** Starts the clip that is loaded right now. */
 function startClip(audio: HTMLAudioElement, seconds = 0.2): void {
   const state = media(audio)
@@ -88,7 +95,10 @@ function finishClip(audio: HTMLAudioElement): void {
 }
 
 /** Terminal callbacks the sink bound for the sessions seen by a spy. */
-function terminalListeners(audio: HTMLAudioElement, type: 'ended' | 'error') {
+function terminalListeners(
+  audio: HTMLAudioElement,
+  type: 'ended' | 'error' | 'pause',
+) {
   return vi.mocked(audio.addEventListener).mock.calls
     .filter((call) => call[0] === type)
     .map((call) => call[1] as EventListener)
@@ -446,6 +456,47 @@ describe('MediaAudioSink', () => {
     expect(sink.diagnostics.mode).toBe('media')
   })
 
+  it('ignores a zero-time pause before the resource is decodable', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const onInterrupt = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onInterrupt })
+
+    const audio = element()
+    setReadyState(audio, 4)
+    startClip(audio, 0.2)
+    // iOS briefly reports the pre-roll state again while swapping sources.
+    setReadyState(audio, 0)
+    media(audio).currentTime = 0
+    media(audio).paused = true
+    audio.dispatchEvent(new Event('pause'))
+
+    expect(onInterrupt).not.toHaveBeenCalled()
+    expect(sink.diagnostics.interrupted).toBe(false)
+  })
+
+  it('ignores a pause left over from an earlier session', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+
+    const audio = element()
+    vi.spyOn(audio, 'addEventListener')
+    const first = vi.fn()
+    const second = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onInterrupt: first })
+    const stalePause = terminalListeners(audio, 'pause')[0]
+
+    sink.playBuffer(fakeBuffer(), { onInterrupt: second })
+    startClip(element(), 0.2)
+    media(element()).paused = true
+    stalePause?.(new Event('pause'))
+
+    expect(first).not.toHaveBeenCalled()
+    expect(second).not.toHaveBeenCalled()
+    expect(sink.diagnostics.interrupted).toBe(false)
+  })
+
   it('resumes a paused clip from where it stopped', () => {
     const sink = new MediaAudioSink()
     sink.unlock()
@@ -539,7 +590,7 @@ describe('MediaAudioSink', () => {
     startClip(audio, 0.2)
     media(audio).currentTime = media(audio).duration
     media(audio).ended = true
-    vi.advanceTimersByTime(600)
+    vi.advanceTimersByTime(900)
 
     expect(onEnd).toHaveBeenCalledTimes(1)
     expect(sink.diagnostics.state).toBe('idle')
@@ -652,13 +703,15 @@ describe('MediaAudioSink', () => {
     media(audio).paused = true
     media(audio).currentTime = 0
 
-    vi.advanceTimersByTime(500)
+    vi.advanceTimersByTime(800)
     expect(sink.diagnostics.recoveries).toBe(1)
-    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(1)
-    expect(HTMLMediaElement.prototype.load).toHaveBeenCalledTimes(1)
+    // The src is already loaded; reloading it would tear down iOS's session.
+    expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled()
+    expect(HTMLMediaElement.prototype.load).not.toHaveBeenCalled()
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(3)
 
     startClip(audio, 0.3)
-    vi.advanceTimersByTime(500)
+    vi.advanceTimersByTime(800)
     expect(sink.diagnostics).toMatchObject({
       mode: 'media',
       state: 'playing',
@@ -688,7 +741,7 @@ describe('MediaAudioSink', () => {
     const onError = vi.fn()
     sink.playBuffer(fakeBuffer(), { onError })
     media(element()).paused = true
-    vi.advanceTimersByTime(1000)
+    vi.advanceTimersByTime(1700)
 
     expect(sink.diagnostics.recoveries).toBe(1)
     expect(sink.diagnostics.mode).toBe('webaudio')

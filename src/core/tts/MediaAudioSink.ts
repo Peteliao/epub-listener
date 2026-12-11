@@ -86,7 +86,7 @@ const DEFAULT_SILENCE_RATE = 22050
 const LOOP_SILENCE_MS = 1000
 const CLIP_URL_LIMIT = 8
 const GAP_URL_LIMIT = 24
-export const START_PROBE_MS = 500
+export const START_PROBE_MS = 800
 export const HIDDEN_START_PROBE_MS = 1800
 const PROGRESS_PROBE_MS = 1000
 const STALL_MS = 3000
@@ -108,6 +108,15 @@ function isAbortError(error: unknown): boolean {
     error !== null &&
     (error as { name?: string }).name === 'AbortError'
   )
+}
+
+/**
+ * iOS emits timeupdate/pause before the resource is decodable. A zero-time
+ * element below HAVE_CURRENT_DATA has not started, so it cannot be treated as
+ * a real playback interruption or as proof the clip is advancing.
+ */
+export function isStableMediaStart(element: HTMLMediaElement): boolean {
+  return !(element.readyState < 2 && element.currentTime === 0)
 }
 
 export function createKeepAliveSamples(
@@ -528,7 +537,6 @@ export class MediaAudioSink {
       element.muted = false
       element.style.cssText =
         'position:fixed;left:-2px;bottom:-2px;width:1px;height:1px;pointer-events:none;'
-      element.addEventListener('pause', this.handlePause)
       element.addEventListener('timeupdate', this.handleTimeUpdate)
       document.body.appendChild(element)
       this.element = element
@@ -689,6 +697,10 @@ export class MediaAudioSink {
       )
     }
 
+    // pause is session-bound too: a queued pause from the previous resource
+    // must not be read as the system suspending the next clip.
+    const pause = (): void => this.handlePause(session, element)
+
     const controller =
       typeof AbortController === 'function' ? new AbortController() : null
     const options: AddEventListenerOptions | undefined = controller
@@ -696,12 +708,14 @@ export class MediaAudioSink {
       : undefined
     element.addEventListener('ended', ended, options)
     element.addEventListener('error', error, options)
+    element.addEventListener('pause', pause, options)
     // Older Safari ignores signal-aware addEventListener; removing explicitly
     // keeps the physical guarantee. Both operations are idempotent.
     session.detachTerminal = () => {
       controller?.abort()
       element.removeEventListener('ended', ended)
       element.removeEventListener('error', error)
+      element.removeEventListener('pause', pause)
     }
   }
 
@@ -712,16 +726,21 @@ export class MediaAudioSink {
     detach()
   }
 
-  private readonly handlePause = (): void => {
-    const session = this.session
-    const element = this.element
-    if (!session || session.settled || !element) return
+  private handlePause(session: PlaybackSession, element: HTMLAudioElement): void {
+    if (session.settled || this.session !== session) return
     if (element.getAttribute('src') !== session.url) return
     if (this.hasFinished(element, session)) return
     // Only a clip that actually played can be interrupted: before that the
     // probe owns the session, and a queued pause from an earlier stop() must
     // not be read as the system suspending this clip.
-    if (!session.started) return
+    if (!session.started || !isStableMediaStart(element)) {
+      flightRecorder.record('sink:transient-pause', {
+        ...this.scene(session),
+        readyState: element.readyState,
+        currentTime: element.currentTime,
+      })
+      return
+    }
     this.reportInterrupt(session)
   }
 
@@ -752,8 +771,9 @@ export class MediaAudioSink {
     if (!session || session.settled || !element) return
     if (element.getAttribute('src') !== session.url) return
     // currentTime always describes the resource loaded right now, so a late
-    // timeupdate cannot report a foreign position.
-    this.markStarted(session, element)
+    // timeupdate cannot report a foreign position. A zero-time event before
+    // the resource is decodable is only a load notification, not playback.
+    if (isStableMediaStart(element)) this.markStarted(session, element)
     session.lastTime = element.currentTime
     session.lastAdvanceAt = Date.now()
     if (session.interrupts > 0 || session.interrupted) {
@@ -795,9 +815,16 @@ export class MediaAudioSink {
     })
     this.clearProbe()
     try {
-      this.pauseElement()
-      element.src = session.url
-      element.load()
+      // Reloading a resource the element already owns resets iOS's media
+      // session and turns a recoverable play() rejection into NotAllowedError.
+      // Only touch src/load when the source really changed or is unusable.
+      const needsLoad =
+        element.getAttribute('src') !== session.url || element.networkState === 3
+      if (needsLoad) {
+        this.pauseElement()
+        element.src = session.url
+        element.load()
+      }
       session.started = false
       session.startLogged = false
       session.requestedAt = Date.now()
@@ -1002,7 +1029,9 @@ export class MediaAudioSink {
 
       const now = Date.now()
       const time = element.currentTime
-      if (!element.paused && time > 0) this.markStarted(session, element)
+      if (!element.paused && isStableMediaStart(element)) {
+        this.markStarted(session, element)
+      }
 
       if (this.hasFinished(element, session)) {
         // The ended event never made it back to JavaScript.
@@ -1046,9 +1075,14 @@ export class MediaAudioSink {
           mediaCode: element.error?.code ?? null,
         })
         try {
-          this.pauseElement()
-          element.src = session.url
-          element.load()
+          // Same rule as retryMedia(): do not reload an already loaded src.
+          const needsLoad =
+            element.getAttribute('src') !== session.url || element.networkState === 3
+          if (needsLoad) {
+            this.pauseElement()
+            element.src = session.url
+            element.load()
+          }
           this.play(session, element)
         } catch (error) {
           this.fail(session, error)

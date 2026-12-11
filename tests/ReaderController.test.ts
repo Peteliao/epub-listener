@@ -469,18 +469,55 @@ describe('ReaderController continuous playback', () => {
     expect(reader.seekInsideBatch(9)).toBe(false)
   })
 
-  it('resumes a suspended clip before restarting the sentence', async () => {
+  it('coalesces a pause storm and resumes after the async cooldown', async () => {
+    vi.useFakeTimers()
     const reader = batchFixture()
     reader.units = [unit(0, '第一句。')]
     await reader.startBatch()
     const generation = reader.playbackGeneration
     reader.speakCurrent = vi.fn()
 
+    // Three pause events inside 8ms must not burn three interrupt budgets.
     reader.handlePlaybackInterrupt(generation)
+    reader.handlePlaybackInterrupt(generation)
+    reader.handlePlaybackInterrupt(generation)
+    expect(reader.aiSpeech.resume).not.toHaveBeenCalled()
     expect(reader.speakCurrent).not.toHaveBeenCalled()
 
-    reader.aiSpeech.resume = vi.fn(() => false)
+    vi.advanceTimersByTime(150)
+    expect(reader.aiSpeech.resume).toHaveBeenCalledTimes(1)
+    expect(reader.speakCurrent).not.toHaveBeenCalled()
+  })
+
+  it('uses the longer backoff on a repeated cooldown attempt', async () => {
+    vi.useFakeTimers()
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。')]
+    await reader.startBatch()
+    const generation = reader.playbackGeneration
+    reader.speakCurrent = vi.fn()
+    reader.aiSpeech.resume = vi.fn(() => true)
+    ;(reader as unknown as { interruptResumeAttempt: number }).interruptResumeAttempt = 1
+
     reader.handlePlaybackInterrupt(generation)
+    vi.advanceTimersByTime(399)
+    expect(reader.aiSpeech.resume).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(reader.aiSpeech.resume).toHaveBeenCalledTimes(1)
+  })
+
+  it('restarts only after the cooldown resume fails', async () => {
+    vi.useFakeTimers()
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。')]
+    await reader.startBatch()
+    const generation = reader.playbackGeneration
+    reader.speakCurrent = vi.fn()
+    reader.aiSpeech.resume = vi.fn(() => false)
+
+    reader.handlePlaybackInterrupt(generation)
+    expect(reader.speakCurrent).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(150)
     expect(reader.speakCurrent).toHaveBeenCalledTimes(1)
   })
 
