@@ -36,3 +36,54 @@
 {"word":"应天","charCount":2,"class":"boundary","currentBoundary":"append","recommendation":"needs-review","algorithmicSuggestion":"none","baselineMs":[232,453],"tailForbidden":false,"source":"feedback-20261109-43","status":"pending-listening","note":"P2 发现的真实分歧：词尾边界让「天」完整但拉到 453ms（>350ms 判为吞并邻音），代理指标建议去掉边界，与人工「天读音很不准」的修复方向冲突。必须复听后决定，不得据分数自动改表。"}
 {"word":"上天","charCount":2,"class":"boundary","currentBoundary":"append","recommendation":"keep","baselineMs":[186,256],"tailForbidden":false,"source":"feedback-20261109-44","status":"pending-listening","note":"无边界时「天」仅 151ms 被前字吞并，用户听成「看来上 / 天要…」；词尾边界恢复到 256ms。"}
 {"word":"来到了","charCount":3,"class":"boundary","currentBoundary":"append","recommendation":"keep","baselineMs":[174,290],"tailForbidden":true,"policyException":"真实 WASM 在反馈原句窗口下 A/B 确认：无边界 140/302ms（评分 206.3）→ 词尾边界 174/290ms（评分 243.6）。三字词禁用规则只约束自动推荐，不否定已实测条目。","source":"feedback-20261110-01","status":"confirmed","note":"音节融合 C 类：lai2 + dao4 的 l+ao 拼成 lao，听成「老」。边界必须放在「了」之后；放在「来/到」之间会让 dao4 被吞（实测 -12ms），放在「到」之后会把两音节都压短（93/186ms）。"}
+
+# C3 单一数据源：以下记录由编译脚本生成三张边界表，mechanism 指定归属。
+{"word":"小便宜","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"捡便宜","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"讨便宜","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"贪便宜","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"便宜货","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"占便宜","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"抢地盘","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"占地盘","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"地盘之争","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"地盘","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"地点","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"经历","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"长期","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"立刻","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"会计制度","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"会计师","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"会计","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"东西","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"地道","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"精神","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"地方","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"实在","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"照应","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"运气","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"合计","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"教书","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"教学","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"作为","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"以为","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"自然","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"生气","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"夹衫","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"夹袄","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"夹被","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"大囤","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"粮囤","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"荥经","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"呷一口","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"伊甸","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"出发地","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"掺假","mechanism":"protect","status":"confirmed","source":"compiled-table"}
+{"word":"抢地盘","mechanism":"reset","status":"confirmed","source":"compiled-table"}
+{"word":"占地盘","mechanism":"reset","status":"confirmed","source":"compiled-table"}
+{"word":"地盘","mechanism":"reset","status":"confirmed","source":"compiled-table"}
+{"word":"经历","mechanism":"reset","status":"confirmed","source":"compiled-table"}
+{"word":"把饼递给笹垣","mechanism":"reset","status":"confirmed","source":"compiled-table"}
+{"word":"谢天谢地","mechanism":"seamless","after":2,"status":"confirmed","source":"compiled-table"}
+{"word":"立刻","mechanism":"seamless","after":1,"when":{"minPrefixHan":2},"status":"confirmed","source":"compiled-table"}
+{"word":"递给","mechanism":"seamless","after":0,"when":{"blockedBefore":"传投邮快呈转交"},"status":"confirmed","source":"compiled-table"}

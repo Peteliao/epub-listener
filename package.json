@@ -29,6 +29,7 @@
     "scan:risks": "node scripts/scan-pronunciation-risks.mjs",
     "scan:verify": "node scripts/scan-pronunciation-risks.mjs --verify",
     "rules:compile": "node scripts/compile-overlay.mjs",
+    "acoustic:compile": "node scripts/compile-acoustic-exceptions.mjs",
     "overrides:compile": "node scripts/compile-approved-overrides.mjs",
     "overrides:verify": "node scripts/compile-approved-overrides.mjs --verify",
     "phrase:compile": "node scripts/compile-external-phrase.mjs",
