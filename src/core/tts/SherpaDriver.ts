@@ -85,6 +85,11 @@ interface WorkerReadyMessage extends SherpaReadyInfo {
   speakerId: number
 }
 
+interface WorkerDegradation {
+  kind: 'invalid-lexicon-row' | 'uncovered-char' | string
+  value: string
+}
+
 interface WorkerResultMessage {
   type: 'result'
   lang?: AiPackLang
@@ -95,6 +100,8 @@ interface WorkerResultMessage {
   synthMs: number
   frontend?: string
   tokenCount?: number
+  /** A2: sentence-level degradations (skipped bad row / unknown character). */
+  degraded?: WorkerDegradation[]
 }
 
 interface WorkerErrorMessage {
@@ -128,6 +135,14 @@ interface WorkerProbeMessage {
   memfsBytes: number
 }
 
+interface WorkerOverlayUpdatedMessage {
+  type: 'overlay-updated'
+  lang?: AiPackLang
+  epoch?: number
+  ok: boolean
+  nativeStale?: boolean
+}
+
 type WorkerMessage =
   | WorkerReadyMessage
   | WorkerResultMessage
@@ -135,6 +150,7 @@ type WorkerMessage =
   | WorkerDisposedMessage
   | WorkerProgressMessage
   | WorkerProbeMessage
+  | WorkerOverlayUpdatedMessage
 
 interface PendingSynth {
   key: string
@@ -198,6 +214,8 @@ interface RuntimeSlot {
   initReject: ((error: Error) => void) | null
   initFinish: ((info: SherpaReadyInfo) => void) | null
   signature: string
+  /** E1: the overlay fingerprint embedded in `signature`, for hot-swap sync. */
+  signatureOverlayFingerprint: string
   speakerId: number
   noiseScale: number | null
   /** Static protected words plus the multi-character rows of the runtime overlay. */
@@ -246,6 +264,7 @@ function createSlot(): RuntimeSlot {
     initReject: null,
     initFinish: null,
     signature: '',
+    signatureOverlayFingerprint: '',
     speakerId: 0,
     noiseScale: null,
     protectedWords: null,
@@ -332,6 +351,10 @@ function workerUrl(engine: AiEngine): string {
 }
 
 export class SherpaDriver {
+  /** A2: optional hook for sentence-level degradations (toast in the reader). */
+  onDegrade: ((kind: string, value: string) => void) | null = null
+  /** E1: resolver for the in-flight set-overlay request, keyed by lang. */
+  private overlayResolvers = new Map<AiPackLang, (msg: WorkerOverlayUpdatedMessage) => void>()
   private worker: Worker | null = null
   private workerKind: AiEngine | null = null
   private context: AudioContext | null = null
@@ -428,6 +451,66 @@ export class SherpaDriver {
     if (!this.worker) return
     const lang = this.activeLang ?? 'zh'
     this.postMessage({ type: 'probe', lang })
+  }
+
+  /**
+   * E1: hot-swap the pronunciation overlay without releasing the runtime.
+   * Resolves true when the JS frontend picked up the new readings; the caller
+   * should still toast a bounded native-path stale window when `nativeStale`.
+   * Falls back to false (caller may force a full re-init) on any failure.
+   */
+  updateOverlay(lang: AiPackLang, lexiconOverlay: string, timeoutMs = 2000): Promise<{
+    ok: boolean
+    nativeStale: boolean
+  }> {
+    const slot = this.slots[lang]
+    if (!this.worker || !slot.readyInfo || slot.engine !== 'sherpa') {
+      return Promise.resolve({ ok: false, nativeStale: false })
+    }
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (result: { ok: boolean; nativeStale: boolean }) => {
+        if (settled) return
+        settled = true
+        this.overlayResolvers.delete(lang)
+        resolve(result)
+      }
+      const timer = window.setTimeout(() => finish({ ok: false, nativeStale: false }), timeoutMs)
+      this.overlayResolvers.set(lang, (msg) => {
+        window.clearTimeout(timer)
+        if (msg.ok) {
+          // E1: keep the init signature in sync with the hot-swapped overlay,
+          // otherwise ensureInit() sees a mismatch and rebuilds the whole
+          // runtime on the next sentence — which is exactly what we avoid.
+          const nextFingerprint = overlayFingerprint(lexiconOverlay)
+          if (slot.signature && slot.signatureOverlayFingerprint) {
+            slot.signature = slot.signature.slice(
+              0, -slot.signatureOverlayFingerprint.length,
+            ) + nextFingerprint
+          }
+          slot.signatureOverlayFingerprint = nextFingerprint
+          // Old cached audio used the previous readings — drop it. This only
+          // clears the AudioBuffer Map; MediaAudioSink's already-handed blob
+          // URL for the live clip is unaffected (no URL.revokeObject here).
+          slot.cache.clear()
+          slot.cacheAudioBytes = 0
+          slot.cacheWavBytes = 0
+          slot.protectedWords = overlayProtectedWords(lexiconOverlay)
+        }
+        finish({ ok: Boolean(msg.ok), nativeStale: Boolean(msg.nativeStale) })
+      })
+      try {
+        this.postMessage({
+          type: 'set-overlay',
+          lang,
+          epoch: this.generation,
+          lexiconOverlay,
+        })
+      } catch {
+        window.clearTimeout(timer)
+        finish({ ok: false, nativeStale: false })
+      }
+    })
   }
 
   get stats(): SherpaStats | null {
@@ -980,6 +1063,7 @@ export class SherpaDriver {
 
     slot.speakerId = pack.speakerId
     slot.signature = signature
+    slot.signatureOverlayFingerprint = overlayFingerprint(pack.lexiconOverlay)
     slot.noiseScale = noiseScaleOf(pack)
     // Derive the per-book protected words from the SAME overlay that patches
     // the worker lexicon, so a re-init always keeps the two in sync.
@@ -1612,6 +1696,16 @@ export class SherpaDriver {
       return
     }
 
+    if (message.type === 'overlay-updated') {
+      const lang = normalizeLang(message.lang)
+      const resolve = this.overlayResolvers.get(lang)
+      if (resolve) {
+        this.overlayResolvers.delete(lang)
+        resolve(message)
+      }
+      return
+    }
+
     if (message.type === 'probe-result') {
       this.workerProbe = {
         releasedModelBytes: message.releasedModelBytes,
@@ -1677,6 +1771,21 @@ export class SherpaDriver {
       audioMs: Math.round(audioMs),
       hidden: isDocumentHidden(),
     })
+
+    // A2: the worker skips bad rows / unknown characters at sentence level so
+    // the rest still speaks. Surface each degradation for observability and a
+    // reader toast; never let it turn into a session-level fallback.
+    for (const item of message.degraded ?? []) {
+      const recordKind = item.kind === 'invalid-lexicon-row'
+        ? 'lexicon:invalid-row'
+        : 'synth:char-skipped'
+      flightRecorder.record(recordKind, {
+        kind: item.kind,
+        value: item.value,
+        lang: pending.lang,
+      })
+      this.onDegrade?.(item.kind, item.value)
+    }
 
     const buffer = this.createBuffer(message.samples, message.sampleRate)
     if (!buffer) {

@@ -75,6 +75,7 @@ describe('ReaderController.applyLivePronunciations', () => {
       aiSpeech: { initialized: false },
       releaseAiRuntime: vi.fn(),
       speakCurrent: vi.fn(),
+      clearTransientUnits: vi.fn(),
     })
     return reader
   }
@@ -92,6 +93,36 @@ describe('ReaderController.applyLivePronunciations', () => {
     const reader = controller()
     expect(reader.applyLivePronunciations('乙 yi3', 'h')).toBe(true)
     expect(reader.releaseAiRuntime).not.toHaveBeenCalled()
+  })
+
+  it('E1: hot-swaps through the driver without releasing the runtime or re-speaking', async () => {
+    const reader = controller()
+    reader.aiSpeech.initialized = true
+    reader.isPlaying = true
+    reader.ai = { getVoice: vi.fn(() => ({ lang: 'zh' })) }
+    reader.options = { onToast: vi.fn() }
+    const updateOverlay = vi.fn(async () => ({ ok: true, nativeStale: false }))
+    reader.aiSpeech.updateOverlay = updateOverlay
+    expect(reader.applyLivePronunciations('乙 yi3', 'h')).toBe(true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(updateOverlay).toHaveBeenCalledWith('zh', '乙 yi3')
+    expect(reader.releaseAiRuntime).not.toHaveBeenCalled()
+    expect(reader.speakCurrent).not.toHaveBeenCalled()
+  })
+
+  it('E1: falls back to full re-init when the driver hot-swap fails', async () => {
+    const reader = controller()
+    reader.aiSpeech.initialized = true
+    reader.isPlaying = true
+    reader.ai = { getVoice: vi.fn(() => ({ lang: 'zh' })) }
+    reader.options = { onToast: vi.fn() }
+    reader.aiSpeech.updateOverlay = vi.fn(async () => ({ ok: false, nativeStale: false }))
+    expect(reader.applyLivePronunciations('乙 yi3', 'h')).toBe(true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(reader.releaseAiRuntime).toHaveBeenCalledTimes(1)
+    expect(reader.speakCurrent).toHaveBeenCalledTimes(1)
   })
 
   it('指纹未变化时不触发任何重建', () => {

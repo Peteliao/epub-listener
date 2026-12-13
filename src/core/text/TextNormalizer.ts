@@ -516,7 +516,43 @@ function normalizeNumbers(input: string): string {
   )
 }
 
-export function normalizeSpeechText(input: string): string {
+/**
+ * A3 (opt-in): expand the numerals that the native FST otherwise handles, so a
+ * sentence containing a year / list index / footnote / ISBN no longer bypasses
+ * the application G2P frontend and loses context disambiguation. Off by default:
+ * the caller enables it per Matcha voice after listening approval, and the
+ * native comparison mode keeps the original path.
+ *
+ * Only the residue left by normalizeNumbers/normalizeDates is rewritten —
+ * dates, phones, times and decimals already have their own verified rules.
+ */
+function expandRemainingNumbers(input: string): string {
+  let text = input
+  // Bare year (1973年 / 第3章 is handled below): voice digit by digit.
+  text = text.replace(/(?<!\d)(\d{4})年/g, (_m, year: string) => `${chineseDigits(year)}年`)
+  // Residual digit runs (postcode / ISBN / 编号 residue, 6+ digits): by digit.
+  text = text.replace(/(?<!\d)\d{6,}(?!\d)/g, (run) => chineseDigits(run))
+  // 第N / 第N部 / 第N章 — ordinal, voice the integer.
+  text = text.replace(/第(\d{1,6})/g, (_m, digits: string) =>
+    `第${withLiang(integerToChinese(digits.replace(/^0+(?=\d)/, '')))}`)
+  // Remaining "integer + measure" residue (12个时辰 / 720课): voice the integer.
+  // Skips 年/月/日 and units already handled by normalizeNumbers.
+  text = text.replace(/(?<![\d.])(\d{1,6})(?=时辰|个|课|页|章|节|道|题|人|只|条|名|位)/g,
+    (_m, digits: string) => withLiang(integerToChinese(digits.replace(/^0+(?=\d)/, ''))))
+  // Line-start list marker "1." / "12." and footnote "(1)" / "（1）".
+  text = text.replace(/(^|[\n。！？；])\s*(\d{1,3})\.(?=\s)/g,
+    (_m, lead: string, digits: string) => `${lead}${integerToChinese(digits)}、`)
+  text = text.replace(/[（(](\d{1,3})[）)]/g,
+    (_m, digits: string) => `（${integerToChinese(digits)}）`)
+  return text
+}
+
+export interface NormalizeSpeechOptions {
+  /** A3: expand residual Arabic numerals so Matcha keeps the G2P frontend. */
+  expandAllNumbers?: boolean
+}
+
+export function normalizeSpeechText(input: string, options: NormalizeSpeechOptions = {}): string {
   const cleaned = normalizeNumeralChars(input)
     .replace(/[\uff21-\uff3a\uff41-\uff5a]/g, (char) =>
       String.fromCharCode(char.charCodeAt(0) - 0xfee0),
@@ -538,6 +574,7 @@ export function normalizeSpeechText(input: string): string {
   // to the Chinese voice. Only skip rewriting when the line contains Latin.
   if (cjk || !LATIN.test(cleaned)) {
     text = normalizeNumbers(normalizeDates(text))
+    if (options.expandAllNumbers) text = expandRemainingNumbers(text)
   }
   // The Chinese voice only knows ，。！？…, so a dash would be dropped without a
   // trace. It marks a pause in Chinese prose, so it becomes a comma.

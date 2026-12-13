@@ -230,3 +230,35 @@ describe('normalizeSpeechText', () => {
     expect(normalizeSpeechText(display)).toBe(display)
   })
 })
+
+describe('A3 expandAllNumbers (opt-in)', () => {
+  it('leaves residual numerals untouched by default', () => {
+    expect(normalizeSpeechText('第3章开始了，1973年的春天。')).toBe('第3章开始了，1973年的春天。')
+    expect(normalizeSpeechText('12个时辰')).toBe('12个时辰')
+  })
+
+  it('expands years, ordinals, footnotes and list markers when enabled', () => {
+    const opts = { expandAllNumbers: true }
+    expect(normalizeSpeechText('第3章开始了，1973年的春天。', opts)).toBe(
+      '第三章开始了，一九七三年的春天。',
+    )
+    expect(normalizeSpeechText('第1部', opts)).toBe('第一部')
+    expect(normalizeSpeechText('(1)脚注', opts)).toBe('（一）脚注')
+    expect(normalizeSpeechText('1. 第一项', opts)).toBe('一、第一项')
+  })
+
+  it('expands measure-word integers and long digit runs when enabled', () => {
+    const opts = { expandAllNumbers: true }
+    expect(normalizeSpeechText('12个时辰', opts)).toBe('十二个时辰')
+    expect(normalizeSpeechText('720课', opts)).toBe('七百二十课')
+    expect(normalizeSpeechText('邮编266100', opts)).toBe('邮编二六六一零零')
+  })
+
+  it('keeps already-verified date / phone / decimal rules intact when enabled', () => {
+    const opts = { expandAllNumbers: true }
+    expect(normalizeSpeechText('会议定在2026年11月23日下午3:30开始。', opts)).toBe(
+      normalizeSpeechText('会议定在2026年11月23日下午3:30开始。'),
+    )
+    expect(normalizeSpeechText('圆周率是3.14', opts)).toBe('圆周率是3.14')
+  })
+})

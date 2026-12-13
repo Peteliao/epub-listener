@@ -43,6 +43,11 @@ function createSlot(lang) {
     releasedModelBytes: 0,
     oovWords: null,
     frontend: null,
+    // E1: keep the unpatched lexicon + init descriptor so set-overlay can
+    // rebuild the JS frontend in ~0.2s instead of reloading the whole runtime.
+    baseLexiconText: '',
+    initData: null,
+    nativeStale: false,
   }
 }
 
@@ -90,6 +95,40 @@ const SHORT_QUESTION_PHRASE =
 const OOV_PUNCTUATION = /[\p{P}\p{S}\p{Z}\p{C}]/u
 const UNSUPPORTED_TEXT = /[\p{Script=Han}\p{L}\p{N}\p{M}]/u
 const HAN_CHAR = /^\p{Script=Han}$/u
+
+// A2 runtime degradation: base lexicon rows can carry a phone the Baker model
+// never trained (A1 keeps these out of shipped data, but a reader must not lose
+// the whole offline session to one bad row or one out-of-GB2312 character).
+// These aliases map a known model-gap reading onto the closest trained phone.
+// Only applied as a last resort by fallbackHanTokens, never to a valid row.
+const PHONE_ALIASES = new Map([
+  // All six GB2312 phones the Baker model has no token for.
+  ['shei2', 'shui2'], ['zhei4', 'zhe4'], ['tei1', 'te4'],
+  ['hng', 'heng1'], ['ng2', 'en2'], ['ng3', 'en3'], ['ng4', 'en4'],
+])
+
+// A3: digit-by-digit readings, so a residual Arabic numeral does not force the
+// whole sentence to native fallback. The application frontend normally expands
+// numbers first (normalizeSpeechText); this is the Worker-side safety net for
+// text that reached here unexpanded. All tokens exist in tokens.txt.
+// 'ling2' (trained/toned), not the untrained toneless 'ling' — a toneless
+// phone produces a strange or silent syllable on this model.
+const DIGIT_PHONES = ['ling2', 'yi1', 'er4', 'san1', 'si4', 'wu3', 'liu4', 'qi1', 'ba1', 'jiu3']
+// Characters that appear in real books but carry no pinyin-pro reading.
+// Leave empty until a reading is confirmed by hand: guessing a phone here
+// would trade a skipped character for a wrong one. Unlisted characters fall
+// through to the sentence-level "skip this character" degradation below.
+const RARE_HAN_READINGS = new Map([])
+
+// Neutral phones the Baker model was actually trained on. Mirrors
+// src/core/tts/trainedNeutrals.v1.txt — keep both lists in sync. A toneless
+// token that exists in tokens.txt but is absent here produces a strange or
+// silent syllable, so contextual rewrites and pinyin fallbacks must reject it
+// (B3 point 4: this used to let 不 → bu slip through).
+const TRAINED_NEUTRAL_PHONES = new Set([
+  'ba', 'bo', 'da', 'de', 'er', 'huo', 'jia', 'la', 'le', 'li',
+  'ma', 'me', 'men', 'ne', 'shang', 'shi', 'tou', 'yi', 'zhe', 'zi',
+])
 
 function utteranceParts(text, enabled) {
   if (!enabled) return null
@@ -349,6 +388,8 @@ self.onmessage = (event) => {
     initChain = initChain.then(task, task).catch(() => undefined)
   } else if (data.type === 'synth') {
     void synthesize(data)
+  } else if (data.type === 'set-overlay') {
+    void updateOverlay(data)
   } else if (data.type === 'cancel-job') {
     // Queued behind a running synthesis is fine: when the job is finally
     // dequeued, synthesize() skips it instead of burning a second of CPU.
@@ -435,7 +476,9 @@ async function init(data) {
     ensureDir(fs, RUNTIME_ROOT)
     ensureDir(fs, slot.dir)
 
-    await writeModelFiles(fs, data, slot.dir)
+    await writeModelFiles(fs, data, slot)
+    // E1: retain a shallow copy of the init descriptor for later set-overlay.
+    slot.initData = { ...data }
 
     const startedAt = performance.now()
     const instance = self.createOfflineTts(module, buildTtsConfig(data, slot.dir))
@@ -555,7 +598,8 @@ async function readVerifiedFile(cache, file) {
   return buffer
 }
 
-async function writeModelFiles(fs, data, dir) {
+async function writeModelFiles(fs, data, slot) {
+  const dir = slot.dir
   if (!Array.isArray(data.files) || data.files.length === 0) {
     throw new Error('离线音色文件清单为空。')
   }
@@ -612,6 +656,9 @@ async function writeModelFiles(fs, data, dir) {
 
     let content = new Uint8Array(buffer)
     if (matchaPatch) {
+      // E1: keep the unpatched lexicon so set-overlay can re-patch + rebuild
+      // the frontend without re-initialising the whole WASM runtime.
+      slot.baseLexiconText = new TextDecoder().decode(buffer).replace(/^\uFEFF/, '')
       content = patchLexicon(buffer, data.lexiconOverlay)
     } else if (englishPatch) {
       content = patchLexicon(buffer, ENGLISH_LEXICON_PATCH)
@@ -819,12 +866,19 @@ function pinyinToolkit() {
   return self.pinyinPro && typeof self.pinyinPro.pinyin === 'function' ? self.pinyinPro : null
 }
 
-function whitelistedReading(reading, frontend) {
+function whitelistedReading(reading, frontend, strict = false) {
   if (!reading || typeof reading !== 'string') return null
   // Neutral tones come back as base+0, while the model's token table stores
   // them without the number.
   for (const candidate of [reading, reading.replace(/0$/, '')]) {
-    if (frontend.tokens.has(candidate)) return [candidate]
+    if (!frontend.tokens.has(candidate)) continue
+    // A toneless phone is only speakable when the acoustic model trained it.
+    // Toned readings (1-4) are always fine.
+    if (strict && !/[1-4]$/.test(candidate)
+      && !TRAINED_NEUTRAL_PHONES.has(String(candidate).toLowerCase())) {
+      continue
+    }
+    return [candidate]
   }
   return null
 }
@@ -873,24 +927,53 @@ function logicalWordCandidates(chars, index, maxLength) {
   return candidates
 }
 
+// A2: every candidate reading the model can actually speak. pinyin-pro can
+// return several readings for one Han character; try them all before giving
+// up, then alias known model-gap phones, then a hand-verified rare-char table.
+// Returning [] means "the character is Han but nothing speakable was found",
+// which the caller may degrade at sentence level; null means "not applicable".
 function fallbackHanTokens(chars, index, frontend) {
-  if (!HAN_CHAR.test(chars[index])) return null
-  const toolkit = pinyinToolkit()
-  if (!toolkit) return null
-  const window = contextWindow(chars, index)
-  let readings
-  try {
-    readings = toolkit.pinyin(window.text, {
-      type: 'array',
-      toneType: 'num',
-      v: true,
-    })
-  } catch {
-    return null
+  const char = chars[index]
+  if (!HAN_CHAR.test(char)) return null
+  const candidates = []
+  const addReading = (reading) => {
+    if (!reading || reading === char) return
+    const direct = whitelistedReading(reading, frontend)
+    if (direct) {
+      for (const phone of direct) if (!candidates.includes(phone)) candidates.push(phone)
+      return
+    }
+    // Reading came back toned but the model's token differs (e.g. shei2 -> shui2).
+    const aliased = PHONE_ALIASES.get(String(reading).toLowerCase())
+    if (aliased && frontend.tokens.has(aliased) && !candidates.includes(aliased)) {
+      candidates.push(aliased)
+    }
   }
-  const reading = readings && readings[window.target]
-  if (!reading || reading === chars[index]) return null
-  return whitelistedReading(reading, frontend)
+  const rare = RARE_HAN_READINGS.get(char)
+  if (rare) for (const phone of rare) {
+    if (frontend.tokens.has(phone) && !candidates.includes(phone)) candidates.push(phone)
+  }
+  const toolkit = pinyinToolkit()
+  if (toolkit) {
+    const window = contextWindow(chars, index)
+    try {
+      const readings = toolkit.pinyin(window.text, {
+        type: 'array',
+        toneType: 'num',
+        v: true,
+        multiple: true,
+      })
+      const atTarget = readings && readings[window.target]
+      if (Array.isArray(atTarget)) {
+        for (const reading of atTarget) addReading(reading)
+      } else {
+        addReading(atTarget)
+      }
+    } catch {
+      // Fall through to the rare-char candidates gathered above.
+    }
+  }
+  return candidates.length > 0 ? candidates : null
 }
 
 // The model lexicon stores one base reading per character, so a compound it
@@ -921,6 +1004,97 @@ function isBlockedNameEntityWord(word, chars, end) {
     && BLOCKED_AFTER_LAO.has(chars[end] ?? '')
 }
 
+// B1: a standalone 地 defaults to the particle reading `de` from the lexicon,
+// and the old adverbialDeReading branch below was dead (pinyin-pro returns di4
+// for every 地 in this Worker, so its `contextReading !== 'de'` guard never
+// fired). Only flip to the noun reading in HIGH-PRECISION contexts where 地 is
+// unambiguously a noun; everything else keeps `de` so adverbial 地 is safe.
+const DE_NOUN_FOLLOWERS = new Set(Array.from('上下里面方中边带界势形点步'))
+const DE_NOUN_PREFIXES = new Set(Array.from('之扫种落占荒天田整'))
+const DE_ANCIENT_STATES = new Set(Array.from('鲁晋秦卫赵'))
+
+// B1 fix: an adverbial stem before 地 (悄悄/慢慢/勇敢地/坚定地/温柔地 …) means
+// 地 is a particle even when the next char is a noun-follower like 上/下/面.
+// Mirrors DE_COMMON_STEMS + DE_SINGLE_CHAR_STEMS in bookLexicon.ts; keep in sync.
+const DE_ADVERBIAL_STEMS = new Set([
+  // single-character adverbial stems (猛/忽/倏/霍/蓦/突/怎/恁 …).
+  ...Array.from('猛啪忽倏霍蓦突怎恁'),
+  // 2-char adverbs and adjectives.
+  '剧烈', '拼命', '小心', '平静', '详细', '耐心', '本能', '艰难', '吃力', '认真',
+  '突兀', '缓慢', '清脆', '痛苦', '呆滞', '局促', '迟钝', '狰狞', '默契', '整齐',
+  '无力', '残破', '笨拙', '坚定', '犹豫', '兴奋', '疲惫', '温柔', '愤怒', '惊讶',
+  '疑惑', '尴尬', '无奈', '轻松', '沉重', '迅速', '果断', '从容', '熟练', '仔细',
+  '马虎', '随意', '刻意', '故意', '连忙', '赶忙', '立即', '马上', '立刻', '徐徐',
+  '冉冉', '翩翩', '风霜', '悄悄', '慢慢', '勇敢', '优雅',
+  // 3-char adjectives (ABB / AAB).
+  '奇迹般', '孤零零', '硬邦邦', '颤巍巍', '扑簌簌', '慢吞吞', '湿漉漉', '黑压压',
+  '亮晶晶', '绿油油', '红彤彤', '白茫茫', '金灿灿', '沉甸甸', '轻飘飘', '热腾腾',
+  '冷冰冰', '急匆匆', '懒洋洋', '气冲冲', '兴冲冲', '笑眯眯', '醉醺醺', '毛茸茸',
+  '雾蒙蒙', '水汪汪', '光秃秃', '脏兮兮', '香喷喷',
+  // 4-char idioms.
+  '小心翼翼', '生机勃勃', '气喘吁吁', '严丝合缝', '不厌其烦', '无精打采',
+  '声嘶力竭', '紧锣密鼓', '欢天喜地', '乱七八糟', '不知所措', '毫不犹豫',
+  '情不自禁', '不由自主', '专心致志', '聚精会神', '全神贯注', '漫不经心',
+  '若无其事', '若有所思', '意味深长', '语重心长', '兴高采烈', '心平气和',
+  '目不转睛', '屏息凝神', '蹑手蹑脚', '慢条斯理', '有条不紊', '从容不迫',
+  '镇定自若', '手忙脚乱', '惊慌失措', '狼狈不堪', '筋疲力尽', '精疲力竭',
+  '汗流浃背', '泪流满面', '热泪盈眶', '咬牙切齿', '勃然大怒', '暴跳如雷',
+  '心满意足', '如释重负', '恍然大悟', '茅塞顿开', '目瞪口呆', '面面相觑',
+  '异口同声', '不约而同', '煞有介事', '旁若无人', '目中无人', '自得其乐',
+  '悠然自得', '怡然自得', '心安理得', '理直气壮', '义正词严', '苦口婆心',
+  '循循善诱', '孜孜不倦', '锲而不舍', '持之以恒', '坚持不懈', '全心全意',
+  '竭尽全力', '不遗余力', '费尽心机', '绞尽脑汁', '冥思苦想', '左思右想',
+  '胡思乱想', '异想天开', '想入非非', '心不在焉', '三心二意', '一心一意',
+  '半信半疑', '深信不疑', '毫无疑问', '不可否认', '不言而喻', '显而易见',
+  '理所当然', '顺理成章', '水到渠成', '瓜熟蒂落', '一气呵成', '一鼓作气',
+  '一蹴而就', '一劳永逸', '一举两得', '一箭双雕', '一石二鸟', '事半功倍',
+  '事倍功半', '适得其反', '弄巧成拙', '画蛇添足', '多此一举', '锦上添花',
+  '雪中送炭', '雨后春笋', '层出不穷', '络绎不绝', '川流不息', '人山人海',
+  '门庭若市', '车水马龙', '鸦雀无声', '万籁俱寂', '寂静无声', '悄无声息',
+  '轻手轻脚', '大步流星', '健步如飞', '风驰电掣', '电光石火', '瞬息万变',
+  '变化多端', '五花八门', '各式各样', '各种各样', '形形色色', '林林总总',
+])
+// B1 fix: right-side two-char verbs / non-noun phrases that start with a
+// noun-follower char but are NOT nouns — 面对/点头/上楼/方便 … — must not flip
+// 地 to di4 (勇敢地面对, 坚定地点头, 悄悄地上楼 …).
+const DE_NOUN_PHRASE_BLOCKLIST = new Set([
+  '面对', '面向', '面露', '点头', '步入', '步出', '带来', '带着', '带领',
+  '上楼', '上去', '上来', '下楼', '下去', '下来', '方便', '方向', '方式',
+])
+
+function isAdverbialStemBefore(chars, index) {
+  const one = chars[index - 1] ?? ''
+  const two = (chars[index - 2] ?? '') + one
+  // Reduplicated adverb (悄悄/慢慢/轻轻/渐渐地 …).
+  if (one && one === chars[index - 2]) return true
+  // Curated single- and multi-character adverbial stems.
+  if (DE_ADVERBIAL_STEMS.has(one) || DE_ADVERBIAL_STEMS.has(two)) return true
+  return false
+}
+
+function nounDeReading(chars, index, frontend) {
+  if (chars[index] !== '地' || !frontend.tokens.has('di4')) return null
+  const previous = chars[index - 1] ?? ''
+  const next = chars[index + 1] ?? ''
+  const nextTwo = next + (chars[index + 2] ?? '')
+  // 鲁地 / 晋地 / 秦地 … — ancient state names + 地: highest-precision noun.
+  if (DE_ANCIENT_STATES.has(previous)) return ['di4']
+  // 之地 / 种地 / 占地 … — high-precision noun prefix set.
+  if (DE_NOUN_PREFIXES.has(previous)) return ['di4']
+  // Enumeration: 天、地、人.
+  if (previous === '、' || next === '、') return ['di4']
+  // B1 fix: an adverbial stem before 地 makes it a particle, never di4 — even
+  // when the next char is a noun-follower (慢慢地走 → de, 勇敢地面对 → de).
+  if (isAdverbialStemBefore(chars, index)) return null
+  // B1 fix: exclude right-side two-char verbs / non-noun phrases (面对/点头/
+  // 上楼/方便 …) that begin with a noun-follower char.
+  if (DE_NOUN_PHRASE_BLOCKLIST.has(nextTwo)) return null
+  // 地上 / 地里 / 地面 … — high-precision single-char follower set.
+  if (DE_NOUN_FOLLOWERS.has(next)) return ['di4']
+  return null
+}
+
+// Retained for the audit mirror only; no longer called by the runtime (B1).
 function adverbialDeReading(chars, index, frontend, readings, target) {
   if (chars[index] !== '地' || !frontend.tokens.has('de')) return null
   const contextReading = String(readings?.[target] ?? '').toLowerCase().replace(/0$/, '')
@@ -950,7 +1124,9 @@ function contextPolyphoneTokens(chars, index, frontend) {
   } catch {
     return null
   }
-  return whitelistedReading(readings && readings[window.target], frontend)
+  // B3 point 4: contextual rewrites must not emit a toneless phone the model
+  // never trained (e.g. 不 → bu), even though that token exists in tokens.txt.
+  return whitelistedReading(readings && readings[window.target], frontend, true)
 }
 
 /**
@@ -963,7 +1139,19 @@ function contextPolyphoneTokens(chars, index, frontend) {
  */
 function matchaTextToTokens(text, frontend, options = {}) {
   const coverageOnly = options.coverageOnly === true
-  const unsupported = (reason, index) => ({ supported: false, tokens: [], reason, index })
+  // A2: degrade at sentence level instead of aborting the whole offline
+  // session. The caller passes onDegrade to collect diagnostics (word/char,
+  // reason) for FlightRecorder and the reader toast. Strict mode (no option)
+  // keeps the old hard-fail behaviour for the parity/audit gates.
+  const degrade = options.degrade === true
+  const degraded = []
+  const note = (kind, value) => {
+    degraded.push({ kind, value })
+    if (typeof options.onDegrade === 'function') options.onDegrade(kind, value)
+  }
+  const unsupported = (reason, index) => ({
+    supported: false, tokens: [], reason, index, degraded,
+  })
   if (!frontend || typeof text !== 'string') return unsupported('frontend-unavailable', 0)
   const chars = Array.from(text)
   const tokens = []
@@ -1013,30 +1201,74 @@ function matchaTextToTokens(text, frontend, options = {}) {
         continue
       }
 
+      // A3: voice residual Arabic digits one by one instead of handing the
+      // whole request to the native frontend. A run of digits is read as
+      // individual digits (year/index/postcode), which is the safe default.
+      if (/[0-9]/.test(char)) {
+        let voiceFailure = null
+        while (index < end && /[0-9]/.test(chars[index])) {
+          const phone = DIGIT_PHONES[Number(chars[index])]
+          if (!coverageOnly && phone) {
+            voiceFailure = appendToken(phone, index)
+            if (voiceFailure) break
+          }
+          index += 1
+        }
+        if (voiceFailure) return voiceFailure
+        continue
+      }
+
       const candidates = logicalWordCandidates(chars, index, frontend.maxWordLength)
       let word = ''
       let wordEnd = index
       let phones = null
       let invalidEntry = false
       for (let length = candidates.length; length >= 1; length -= 1) {
-        word = candidates.slice(0, length).map((item) => item.char).join('')
-        wordEnd = candidates[length - 1].end
-        if (isBlockedNameEntityWord(word, chars, wordEnd)) continue
-        const reading = frontend.entries.get(word)
+        const candidate = candidates.slice(0, length).map((item) => item.char).join('')
+        const candidateEnd = candidates[length - 1].end
+        if (isBlockedNameEntityWord(candidate, chars, candidateEnd)) continue
+        // B1 fix: a lexicon word starting with 地 (地面/地点/地上/地带 …) can
+        // steal the particle 地 in "勇敢地面对" / "坚定地点头" / "悄悄地上楼".
+        // When an adverbial stem precedes, force the single-char 地 match so it
+        // reads `de` and the following chars re-match (面对/点头/上楼 …).
+        if (length > 1 && candidate[0] === '地' && isAdverbialStemBefore(chars, index)) {
+          continue
+        }
+        const reading = frontend.entries.get(candidate)
         if (reading === undefined) continue
-        if (reading === null) invalidEntry = true
+        if (reading === null) {
+          // A2: in degrade mode an invalid row is as if it were never written
+          // to the lexicon — diagnose it and try a shorter match (谁的 →
+          // 谁 shui2 + 的 de). Strict/audit mode keeps the old hard failure.
+          note('invalid-lexicon-row', candidate)
+          invalidEntry = true
+          if (degrade) continue
+          phones = null
+          break
+        }
+        word = candidate
+        wordEnd = candidateEnd
         phones = reading
         break
       }
       let matchedLength = wordEnd - index
       if (!phones) {
-        if (invalidEntry) return unsupported('invalid-lexicon-entry', index)
+        if (invalidEntry && !degrade && !coverageOnly) {
+          return unsupported('invalid-lexicon-entry', index)
+        }
         if (coverageOnly && !HAN_CHAR.test(char)) {
           index += 1
           continue
         }
         const fallback = fallbackHanTokens(chars, index, frontend)
         if (!fallback) {
+          if (degrade && HAN_CHAR.test(char)) {
+            // A2 sentence-level degradation: drop just this one character and
+            // keep the rest of the sentence speaking, with an explicit notice.
+            note('uncovered-char', char)
+            index += 1
+            continue
+          }
           return UNSUPPORTED_TEXT.test(char)
             ? unsupported('uncovered-text', index)
             : unsupported('unsupported-character', index)
@@ -1044,20 +1276,10 @@ function matchaTextToTokens(text, frontend, options = {}) {
         matchedLength = 1
         phones = fallback
       } else if (Array.from(word).length === 1 && !coverageOnly && char === '地') {
-        const toolkit = pinyinToolkit()
-        if (toolkit) {
-          const window = contextWindow(chars, index)
-          let readings
-          try {
-            readings = toolkit.pinyin(window.text, {
-              type: 'array', toneType: 'num', v: true,
-            })
-          } catch {
-            readings = null
-          }
-          const de = adverbialDeReading(chars, index, frontend, readings, window.target)
-          if (de) phones = de
-        }
+        // B1: default stays `de` (particle); only high-precision noun contexts
+        // flip to `di4`. The old adverbialDeReading branch was unreachable.
+        const noun = nounDeReading(chars, index, frontend)
+        if (noun) phones = noun
       } else if (Array.from(word).length === 1 && !coverageOnly) {
         // A single-character lexicon hit is only the base reading of a
         // polyphone; let the surrounding word decide when pinyin-pro knows it.
@@ -1084,9 +1306,12 @@ function matchaTextToTokens(text, frontend, options = {}) {
   }
   const failure = appendRange(rangeStart, chars.length)
   if (failure) return failure
-  if (coverageOnly) return { supported: true, tokens: [] }
+  const withDegraded = (result) => degraded.length > 0
+    ? { ...result, degraded }
+    : result
+  if (coverageOnly) return withDegraded({ supported: true, tokens: [] })
   return tokens.length > 0 || options.allowEmpty === true
-    ? { supported: true, tokens }
+    ? withDegraded({ supported: true, tokens })
     : unsupported('empty', 0)
 }
 
@@ -1176,6 +1401,46 @@ function spellLetters(word) {
   return letters.map((letter) => LETTER_NAMES[letter] || letter).join(' ')
 }
 
+/**
+ * E1: hot-swap the pronunciation overlay without rebuilding the WASM runtime.
+ * Re-patches the cached base lexicon into MEMFS and rebuilds the JS frontend,
+ * which is what the application G2P path (96–99.6% of sentences) uses. The
+ * native instance's in-memory lexicon is NOT reloaded — see `nativeStale` — so
+ * the driver records a bounded stale window and can force a full rebuild at a
+ * chapter boundary. The old overlay fingerprint stays in the init signature as
+ * the fall-back: a later normal init still picks up the latest readings.
+ */
+async function updateOverlay(data) {
+  const lang = normalizeLang(data.lang)
+  const slot = slots[lang]
+  const reply = { type: 'overlay-updated', lang, epoch: data.epoch, ok: false }
+  if (!slot.ready || slot.modelType !== 'matcha' || !slot.initData) {
+    post(reply)
+    return
+  }
+  const overlay = typeof data.lexiconOverlay === 'string' ? data.lexiconOverlay : ''
+  try {
+    const fs = runtime?.FS
+    const lexiconName = slot.initData.model?.config?.lexicon
+    if (fs && typeof lexiconName === 'string' && slot.baseLexiconText) {
+      const patched = patchLexicon(
+        new TextEncoder().encode(slot.baseLexiconText), overlay,
+      )
+      fs.writeFile(`${slot.dir}/${lexiconName}`, patched)
+      const rebuilt = buildMatchaFrontend(fs, slot.initData, slot.dir)
+      if (rebuilt) slot.frontend = rebuilt
+      reply.ok = Boolean(rebuilt)
+    }
+    slot.initData.lexiconOverlay = overlay
+    // Native FST already read the old lexicon into memory; flag the window.
+    slot.nativeStale = true
+    reply.nativeStale = true
+  } catch {
+    reply.ok = false
+  }
+  post(reply)
+}
+
 async function synthesize(data) {
   if (cancelledJobs.delete(data.jobId)) return
 
@@ -1235,20 +1500,27 @@ async function synthesize(data) {
     let parts = null
     let resetSegments = null
 
+    // A2: coverage preflight no longer aborts the session on a single bad row
+    // or unknown character. It runs in degrade mode: invalid rows fall back to
+    // shorter matches and genuinely unknown Han are skipped, both recorded in
+    // `coverage.degraded`. Only structural failures (no frontend, token limit)
+    // remain fatal. Diagnostics reach FlightRecorder via the result message.
+    let preflightDegraded = []
     if (data.tokens === undefined && canUseMatchaFrontend && slot.frontend) {
-      const coverage = matchaTextToTokens(text, slot.frontend, { coverageOnly: true })
+      const coverage = matchaTextToTokens(text, slot.frontend, {
+        coverageOnly: true,
+        degrade: true,
+      })
+      preflightDegraded = coverage.degraded ?? []
       if (!coverage.supported) {
         const char = Array.from(text)[coverage.index] ?? ''
-        const invalid = coverage.reason === 'invalid-lexicon-entry'
         post({
           type: 'error',
           lang,
           epoch: data.epoch,
           jobId: data.jobId,
           code: coverage.reason,
-          message: invalid
-            ? `山岚词典中“${char}”的读音无效，已停止离线朗读。`
-            : `山岚词典缺少“${char}”的读音，已停止离线朗读。`,
+          message: `离线朗读无法处理“${char}”，已保留本句其余内容。`,
         })
         return
       }
@@ -1291,12 +1563,18 @@ async function synthesize(data) {
       if (slot.frontend) {
         resetSegments = utteranceSegments(text, true)
         const inputs = resetSegments ? resetSegments.map((segment) => segment.text) : [text]
-        // Convert every part before generating any audio. One unsupported part
-        // invalidates the whole request; no partial/fused fallback. Empty token
-        // parts stay explicit so punctuation-only resets retain the 120ms gap.
+        // Convert every part before generating any audio. In A2 degrade mode a
+        // bad row or unknown character no longer invalidates the whole request:
+        // it is skipped and reported, so the rest of the sentence still speaks.
+        // Empty token parts stay explicit so punctuation-only resets retain
+        // the 120ms gap.
         const converted = inputs.map((input) => matchaTextToTokens(input, slot.frontend, {
           allowEmpty: Boolean(resetSegments),
+          degrade: true,
         }))
+        // Prefer diagnostics from the conversion actually synthesised over the
+        // identical preflight scan, so FlightRecorder reflects what was spoken.
+        preflightDegraded = converted.flatMap((part) => part.degraded ?? [])
         const count = converted.reduce(
           (sum, part) => sum + (part.supported ? part.tokens.length : 0),
           0,
@@ -1375,6 +1653,7 @@ async function synthesize(data) {
         synthMs: Math.round(performance.now() - startedAt),
         frontend,
         tokenCount,
+        ...(preflightDegraded.length > 0 ? { degraded: preflightDegraded } : {}),
       },
       [buffer],
     )
@@ -1524,6 +1803,9 @@ function cleanupSlot(slot) {
   slot.releasedModelBytes = 0
   slot.oovWords = null
   slot.frontend = null
+  slot.nativeStale = false
+  slot.baseLexiconText = ''
+  slot.initData = null
 }
 
 function unlinkSlotFiles(fs, slot, keep) {

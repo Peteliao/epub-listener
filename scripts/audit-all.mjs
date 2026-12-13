@@ -11,14 +11,24 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { ROOT } from './lib/reading.mjs'
 import { currentProvenance } from './lib/provenance.mjs'
+import {
+  computeGateCacheKey,
+  readGateCache,
+  writeGateCache,
+} from './lib/gateCache.mjs'
 
 const RESULTS = resolve(ROOT, 'scripts/out/gate-results.json')
 const CANDIDATES = resolve(ROOT, 'scripts/out/overlay-candidates.txt')
 
+// F1: only these two gates are deterministic enough to cache. Their result is
+// fully decided by lexicon + worker G2P + fixtures (see gateCache.mjs).
+const CACHED_GATE_NAMES = new Set(['反馈原句可听性回归', '词族逐词可听性'])
+
 function parseArgs(argv) {
-  const options = { strict: false, out: RESULTS, only: null }
+  const options = { strict: false, out: RESULTS, only: null, noCache: false }
   for (const arg of argv) {
     if (arg === '--strict') options.strict = true
+    else if (arg === '--no-cache') options.noCache = true
     else if (arg.startsWith('--out=')) options.out = resolve(ROOT, arg.slice(6))
     else if (arg.startsWith('--only=')) options.only = arg.slice(7)
     else if (arg === '--help' || arg === '-h') {
@@ -36,10 +46,11 @@ function printHelp() {
 pronunciation-health.mjs 汇总。新鲜 checkout 也能运行（不依赖全书语料）。
 
   --strict    声学冒烟等可选门禁失败时也返回非零码
+  --no-cache  忽略确定性 WASM 门禁的结果缓存，强制重跑
   --only=名称 只运行名称包含该字符串的门禁（调试用）
   --out=路径  结果文件
 
-门禁：黄金集与快照 / 覆盖表格式 / 规则编译 / P0 扫描召回 / 反馈闭环 /
+门禁：黄金集与快照 / 基础词典体检 / 覆盖表格式 / 规则编译 / P0 扫描召回 / 反馈闭环 /
 P3 自迭代召回 / 反馈原句可听性回归 / P2 声学案例结构 / Matcha 前端一致性 / 词族逐词可听性 / 整句包络（advisory）/
 外部语料对照（advisory）/ OOV 召回抽样（advisory）/ 历史基线全量重放 / 影响面 diff（仅当有候选覆盖行）/
 声学冒烟 / 健康度。
@@ -89,6 +100,14 @@ async function main() {
     {
       name: '长上下文 Token 黄金门禁',
       args: ['scripts/audit-token-golden.mjs'],
+      required: true,
+    },
+    {
+      // A1: scan the merged effective lexicon (base + all static overlays) for
+      // phones absent from tokens.txt and GB2312 chars missing a single row.
+      // The four `shei2` base rows used to abort the whole offline session.
+      name: '基础词典体检',
+      args: ['scripts/audit-lexicon-health.mjs', '--verify'],
       required: true,
     },
     {
@@ -235,6 +254,14 @@ async function main() {
     },
   ]
 
+  // F1: reuse deterministic WASM gate results when their inputs are unchanged.
+  const cacheKey = computeGateCacheKey()
+  const cachedGates = options.noCache
+    ? null
+    : await readGateCache(cacheKey)
+  if (cachedGates) {
+    console.log(`  沿用确定性门禁缓存，键 = ${cacheKey.slice(0, 12)}（--no-cache 可强制重跑）`)
+  }
   const results = []
   let failed = 0
   let optionalFailed = 0
@@ -265,24 +292,46 @@ async function main() {
     }
     // Health reads gate-results.json; write the gates completed so far first.
     if (gate.name === '健康度汇总') await flush()
+
+    // F1: reuse a cached result for deterministic gates. Only cache a PASS.
+    const cacheable = CACHED_GATE_NAMES.has(gate.name)
+    if (cacheable && cachedGates) {
+      const hit = cachedGates.find((item) => item.name === gate.name && item.status === 0)
+      if (hit) {
+        results.push({ ...hit, skipped: false, durationMs: 0, cached: true })
+        console.log(`  缓存  ${gate.name.padEnd(20)} ${String(0).padStart(6)}ms  沿用缓存，键 = ${cacheKey.slice(0, 12)}`)
+        continue
+      }
+    }
+
     const started = Date.now()
     const result = spawnSync(process.execPath, gate.args, { cwd: ROOT, encoding: 'utf8' })
     const durationMs = Date.now() - started
     const status = result.status ?? 1
     const ok = status === 0
-    results.push({
+    const gateResult = {
       name: gate.name,
       status,
       skipped: false,
       required: gate.required,
       durationMs,
       output: ok ? '' : tail(result.stdout) + ' | ' + tail(result.stderr, 4),
-    })
-    console.log(`  ${ok ? '通过' : '失败'}  ${gate.name.padEnd(20)} ${String(durationMs).padStart(6)}ms${ok ? '' : `  ${results[results.length - 1].output}`}`)
+    }
+    results.push(gateResult)
+    console.log(`  ${ok ? '通过' : '失败'}  ${gate.name.padEnd(20)} ${String(durationMs).padStart(6)}ms${ok ? '' : `  ${gateResult.output}`}`)
     if (!ok) {
       if (gate.required) failed += 1
       else optionalFailed += 1
     }
+  }
+
+  // F1: persist the passing deterministic gate results under the input key so
+  // the next identical run can skip their expensive WASM synthesis entirely.
+  const cachePayload = results.filter(
+    (item) => CACHED_GATE_NAMES.has(item.name) && item.status === 0 && !item.skipped,
+  )
+  if (cachePayload.length === CACHED_GATE_NAMES.size) {
+    await writeGateCache(cacheKey, cachePayload)
   }
 
   await mkdir(dirname(options.out), { recursive: true })

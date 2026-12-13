@@ -40,6 +40,73 @@ function isBlockedNameEntityWord(word, chars, end) {
     && BLOCKED_AFTER_LAO.has(chars[end] ?? '')
 }
 
+// B1: mirror of the runtime's high-precision noun 地 test. The default stays
+// `de` (particle); only these unambiguous noun contexts flip to `di4`.
+// Keep this list byte-for-byte in sync with sherpa-tts.worker.js nounDeReading.
+const DE_NOUN_FOLLOWERS = new Set(Array.from('上下里面方中边带界势形点步'))
+const DE_NOUN_PREFIXES = new Set(Array.from('之扫种落占荒天田整'))
+const DE_ANCIENT_STATES = new Set(Array.from('鲁晋秦卫赵'))
+const DE_ADVERBIAL_STEMS = new Set([
+  ...Array.from('猛啪忽倏霍蓦突怎恁'),
+  '剧烈', '拼命', '小心', '平静', '详细', '耐心', '本能', '艰难', '吃力', '认真',
+  '突兀', '缓慢', '清脆', '痛苦', '呆滞', '局促', '迟钝', '狰狞', '默契', '整齐',
+  '无力', '残破', '笨拙', '坚定', '犹豫', '兴奋', '疲惫', '温柔', '愤怒', '惊讶',
+  '疑惑', '尴尬', '无奈', '轻松', '沉重', '迅速', '果断', '从容', '熟练', '仔细',
+  '马虎', '随意', '刻意', '故意', '连忙', '赶忙', '立即', '马上', '立刻', '徐徐',
+  '冉冉', '翩翩', '风霜', '悄悄', '慢慢', '勇敢', '优雅',
+  '奇迹般', '孤零零', '硬邦邦', '颤巍巍', '扑簌簌', '慢吞吞', '湿漉漉', '黑压压',
+  '亮晶晶', '绿油油', '红彤彤', '白茫茫', '金灿灿', '沉甸甸', '轻飘飘', '热腾腾',
+  '冷冰冰', '急匆匆', '懒洋洋', '气冲冲', '兴冲冲', '笑眯眯', '醉醺醺', '毛茸茸',
+  '雾蒙蒙', '水汪汪', '光秃秃', '脏兮兮', '香喷喷',
+  '小心翼翼', '生机勃勃', '气喘吁吁', '严丝合缝', '不厌其烦', '无精打采',
+  '声嘶力竭', '紧锣密鼓', '欢天喜地', '乱七八糟', '不知所措', '毫不犹豫',
+  '情不自禁', '不由自主', '专心致志', '聚精会神', '全神贯注', '漫不经心',
+  '若无其事', '若有所思', '意味深长', '语重心长', '兴高采烈', '心平气和',
+  '目不转睛', '屏息凝神', '蹑手蹑脚', '慢条斯理', '有条不紊', '从容不迫',
+  '镇定自若', '手忙脚乱', '惊慌失措', '狼狈不堪', '筋疲力尽', '精疲力竭',
+  '汗流浃背', '泪流满面', '热泪盈眶', '咬牙切齿', '勃然大怒', '暴跳如雷',
+  '心满意足', '如释重负', '恍然大悟', '茅塞顿开', '目瞪口呆', '面面相觑',
+  '异口同声', '不约而同', '煞有介事', '旁若无人', '目中无人', '自得其乐',
+  '悠然自得', '怡然自得', '心安理得', '理直气壮', '义正词严', '苦口婆心',
+  '循循善诱', '孜孜不倦', '锲而不舍', '持之以恒', '坚持不懈', '全心全意',
+  '竭尽全力', '不遗余力', '费尽心机', '绞尽脑汁', '冥思苦想', '左思右想',
+  '胡思乱想', '异想天开', '想入非非', '心不在焉', '三心二意', '一心一意',
+  '半信半疑', '深信不疑', '毫无疑问', '不可否认', '不言而喻', '显而易见',
+  '理所当然', '顺理成章', '水到渠成', '瓜熟蒂落', '一气呵成', '一鼓作气',
+  '一蹴而就', '一劳永逸', '一举两得', '一箭双雕', '一石二鸟', '事半功倍',
+  '事倍功半', '适得其反', '弄巧成拙', '画蛇添足', '多此一举', '锦上添花',
+  '雪中送炭', '雨后春笋', '层出不穷', '络绎不绝', '川流不息', '人山人海',
+  '门庭若市', '车水马龙', '鸦雀无声', '万籁俱寂', '寂静无声', '悄无声息',
+  '轻手轻脚', '大步流星', '健步如飞', '风驰电掣', '电光石火', '瞬息万变',
+  '变化多端', '五花八门', '各式各样', '各种各样', '形形色色', '林林总总',
+])
+const DE_NOUN_PHRASE_BLOCKLIST = new Set([
+  '面对', '面向', '面露', '点头', '步入', '步出', '带来', '带着', '带领',
+  '上楼', '上去', '上来', '下楼', '下去', '下来', '方便', '方向', '方式',
+])
+
+function isAdverbialStemBefore(chars, index) {
+  const one = chars[index - 1] ?? ''
+  if (one && one === chars[index - 2]) return true
+  if (DE_ADVERBIAL_STEMS.has(one) || DE_ADVERBIAL_STEMS.has((chars[index - 2] ?? '') + one)) return true
+  return false
+}
+
+export function nounDeReading({ chars, index, tokens }) {
+  if (chars[index] !== '地' || !tokens.has('di4')) return null
+  const previous = chars[index - 1] ?? ''
+  const next = chars[index + 1] ?? ''
+  const nextTwo = next + (chars[index + 2] ?? '')
+  if (DE_ANCIENT_STATES.has(previous)) return ['di4']
+  if (DE_NOUN_PREFIXES.has(previous)) return ['di4']
+  if (previous === '、' || next === '、') return ['di4']
+  if (isAdverbialStemBefore(chars, index)) return null
+  if (DE_NOUN_PHRASE_BLOCKLIST.has(nextTwo)) return null
+  if (DE_NOUN_FOLLOWERS.has(next)) return ['di4']
+  return null
+}
+
+// Kept for the audit mirror; no longer called by the runtime (B1).
 export function adverbialDeReading({ chars, index, tokens, readings, target }) {
   if (chars[index] !== '地' || !tokens.has('de')) return null
   const contextReading = String(readings?.[target] ?? '').toLowerCase().replace(/0$/, '')
@@ -129,6 +196,9 @@ export function resolveWorkerPhones({
     charOffsets = used.map((item) => item.index)
     wordEnd = candidates[length - 1].end
     if (isBlockedNameEntityWord(word, chars, wordEnd)) continue
+    // B1 fix: don't let a 地-initial lexicon word (地面/地点/地上 …) steal a
+    // particle 地 after an adverbial stem (勇敢地面对 → 勇敢 + 地 + 面对).
+    if (length > 1 && word[0] === '地' && isAdverbialStemBefore(chars, index)) continue
     const reading = entries.get(word)
     if (reading === undefined) continue
     if (reading === null) invalidEntry = true
@@ -151,10 +221,9 @@ export function resolveWorkerPhones({
     phones = fallback
     matchedLength = 1
   } else if (Array.from(word).length === 1 && !coverageOnly && char === '地') {
-    const window = contextWindow(chars, index)
-    const readings = pinyinReadings(window.text)
-    const de = adverbialDeReading({ chars, index, tokens, readings, target: window.target })
-    if (de) phones = de
+    // B1: default `de`; only high-precision noun contexts flip to `di4`.
+    const noun = nounDeReading({ chars, index, tokens })
+    if (noun) phones = noun
   } else if (Array.from(word).length === 1 && !coverageOnly
     && CONTEXT_POLYPHONES.has(char)) {
     const window = contextWindow(chars, index)

@@ -99,6 +99,38 @@ export const PROTECTED_WORDS: readonly string[] = Object.freeze(
 )
 
 /**
+ * E2: cache the sorted word list per word-set identity. The static table is a
+ * frozen constant (sorted once); each dynamic per-book set is a fresh array, so
+ * a WeakMap keyed by array identity keeps its sorted form for the whole session.
+ * This removes the repeated sort on every call without changing the word order
+ * or the "longest wins" scan — behaviour stays byte-for-byte identical.
+ */
+const sortedWordsCache = new WeakMap<object, readonly string[]>()
+const sortedRulesCache = new WeakMap<object, readonly SeamlessUtteranceResetRule[]>()
+
+function sortedWords(words: readonly string[]): readonly string[] {
+  const cached = sortedWordsCache.get(words as object)
+  if (cached) return cached
+  const sorted = Object.freeze([...words].sort(
+    (left, right) =>
+      Array.from(right).length - Array.from(left).length ||
+      left.localeCompare(right, 'zh'),
+  ))
+  sortedWordsCache.set(words as object, sorted)
+  return sorted
+}
+
+function sortedRules(rules: readonly SeamlessUtteranceResetRule[]): readonly SeamlessUtteranceResetRule[] {
+  const cached = sortedRulesCache.get(rules as object)
+  if (cached) return cached
+  const sorted = Object.freeze([...rules].sort(
+    (left, right) => Array.from(right.word).length - Array.from(left.word).length,
+  ))
+  sortedRulesCache.set(rules as object, sorted)
+  return sorted
+}
+
+/**
  * Inserts a zero-width boundary before every protected word that is preceded by
  * a Han character. Longer words win first, so a shorter word nested inside an
  * already protected longer word (会计 inside 会计师) is left alone.
@@ -112,11 +144,7 @@ export function protectPronunciations(
 ): string {
   const source = String(text)
   if (!source) return source
-  const sorted = [...words].sort(
-    (left, right) =>
-      Array.from(right).length - Array.from(left).length ||
-      left.localeCompare(right, 'zh'),
-  )
+  const sorted = sortedWords(words)
   const insertions: number[] = []
   const covered: Array<[number, number]> = []
   const offsets = codePointOffsets(source)
@@ -164,11 +192,7 @@ export function applyUtteranceResets(
 ): string {
   const source = String(text)
   if (!source) return source
-  const sortedProtected = [...protectedWords].sort(
-    (left, right) =>
-      Array.from(right).length - Array.from(left).length ||
-      left.localeCompare(right, 'zh'),
-  )
+  const sortedProtected = sortedWords(protectedWords)
   const insertions = new Set<number>()
   const offsets = codePointOffsets(source)
   for (const index of offsets) {
@@ -256,9 +280,7 @@ export function applySeamlessUtteranceResets(
   const insertions: number[] = []
   const covered: Array<[number, number]> = []
   const offsets = codePointOffsets(source)
-  const sorted = [...rules].sort(
-    (left, right) => Array.from(right.word).length - Array.from(left.word).length,
-  )
+  const sorted = sortedRules(rules)
   for (const rule of sorted) {
     const wordChars = Array.from(rule.word)
     if (!rule.word || rule.after < 0 || rule.after >= wordChars.length) continue

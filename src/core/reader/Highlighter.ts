@@ -429,7 +429,13 @@ export class Highlighter {
       // semantic comma planned for a long contrast/consequence clause. A forced
       // split that landed on a clause edge also gets a comma so the two pieces
       // do not run together.
-      const normalized = normalizeSpeechText(range.text)
+      // A3: expand residual Arabic numerals on the production reading path so
+      // "12个时辰" reads as 十二个时辰 instead of being digit-by-digit voiced by
+      // the worker fallback. Display text and highlight alignment are unchanged
+      // (they use range.text / node offsets). Lab & native-comparison callers
+      // invoke normalizeSpeechText() directly with the default (off), keeping
+      // the frozen comparison cases intact.
+      const normalized = normalizeSpeechText(range.text, { expandAllNumbers: true })
       const edged =
         range.semanticBreak && normalized && !/[。！？!?…，,、：:；;]$/.test(normalized)
           ? `${normalized}，`

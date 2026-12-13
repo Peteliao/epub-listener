@@ -640,6 +640,26 @@ describe('SherpaDriver', () => {
     expect(rebuilt.ofType('init').at(-1)!.lexiconOverlay).toBe('会计 kuai4 ji4')
   })
 
+  it('E1: hot-swapped overlay syncs the signature so the next init does not rebuild', async () => {
+    const config = pack('zh', 'sherpa')
+    await initialize('sherpa')
+    const worker = FakeWorker.instances[0]!
+    const beforeWorkers = FakeWorker.instances.length
+    const beforeInits = worker.ofType('init').length
+
+    const overlay = '会计 kuai4 ji4'
+    const pending = driver.updateOverlay('zh', overlay)
+    // The worker replies with the hot-swap result.
+    worker.emit({ type: 'overlay-updated', lang: 'zh', ok: true, nativeStale: true })
+    expect(await pending).toEqual({ ok: true, nativeStale: true })
+
+    // A subsequent init with the SAME overlay must reuse the slot: if the
+    // signature were stale this would spin up a second worker / init.
+    await driver.init({ ...config, lexiconOverlay: overlay })
+    expect(FakeWorker.instances.length).toBe(beforeWorkers)
+    expect(worker.ofType('init').length).toBe(beforeInits)
+  })
+
   it('same voice/overlay fingerprint is a no-op under repeated init calls', async () => {
     const config = pack('zh', 'sherpa')
     await initialize('sherpa')

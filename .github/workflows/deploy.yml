@@ -25,6 +25,14 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      # F1: deterministic WASM gate results are reused while their inputs are
+      # unchanged. The key mirrors scripts/lib/gateCache.mjs inputs; a change to
+      # any lexicon / worker G2P / fixture file forces a fresh synthesis.
+      - name: Cache deterministic pronunciation gates
+        uses: actions/cache@v4
+        with:
+          path: scripts/out/gate-cache
+          key: shanlan-gate-${{ runner.os }}-${{ hashFiles('public/models/matcha-icefall-zh-baker/lexicon.v3.txt', 'public/models/matcha-icefall-zh-baker/tokens.txt', 'src/core/tts/polyphones.v1.txt', 'src/core/tts/phraseReadings.v1.txt', 'src/core/tts/trainedNeutrals.v1.txt', 'src/core/tts/omissionCases.v1.jsonl', 'src/core/tts/fusionFixes.v1.jsonl', 'public/workers/sherpa-tts.worker.js', 'scripts/lib/workerG2p.mjs', 'scripts/lib/matchaSynth.mjs', 'scripts/lib/acousticScoring.mjs', 'scripts/lib/envelope.mjs', 'scripts/lib/alignment.mjs', 'scripts/lib/f0.mjs', 'scripts/lib/wordFamily.mjs', 'scripts/lib/acousticCases.mjs') }}
       - run: npm run audit:all
       # Job logs require authentication; check-run annotations are public, so a
       # red audit:all must name the failing gate in an annotation.

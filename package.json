@@ -1,7 +1,7 @@
 {
   "name": "epub-listener",
   "private": true,
-  "version": "0.4.8",
+  "version": "0.5.0",
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
@@ -39,6 +39,8 @@
     "audit:impact": "node scripts/audit-impact.mjs",
     "audit:acoustics": "node scripts/audit-acoustics.mjs",
     "acoustics:verify": "node scripts/audit-acoustics.mjs --verify",
+    "audit:lexicon-health": "node scripts/audit-lexicon-health.mjs",
+    "audit:lexicon-health:verify": "node scripts/audit-lexicon-health.mjs --verify",
     "audit:untrained-neutrals": "node scripts/audit-untrained-neutrals.mjs",
     "audit:untrained-neutrals:verify": "node scripts/audit-untrained-neutrals.mjs --verify",
     "audit:omission": "node scripts/audit-omission.mjs",

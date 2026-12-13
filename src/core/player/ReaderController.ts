@@ -187,6 +187,8 @@ export class ReaderController {
   private readonly ai: AiModelManager
   private readonly bookLexicon: BookLexiconService
   private readonly aiSpeech = new SherpaDriver()
+  /** A2: one toast per degraded word/character, cleared when the book changes. */
+  private readonly degradeNotices = new Set<string>()
   private readonly mediaSession: MediaSessionController
   private readonly wakeLock: ScreenWakeLock
   private session: ReaderSession | null = null
@@ -303,6 +305,18 @@ export class ReaderController {
 
   constructor(options: ReaderControllerOptions) {
     this.options = options
+    // A2: degrade at sentence level — one bad row or rare character no longer
+    // releases the offline runtime. Surface a one-time toast per value.
+    this.aiSpeech.onDegrade = (kind, value) => {
+      const key = `${kind}:${value}`
+      if (this.degradeNotices.has(key)) return
+      this.degradeNotices.add(key)
+      if (kind === 'invalid-lexicon-row') {
+        this.options.onToast(`“${value}”的读音暂不可用，已跳过该词，本句其余内容照常朗读。`)
+      } else {
+        this.options.onToast(`“${value}”暂时不认识，已跳过，本句其余内容照常朗读。`)
+      }
+    }
     this.settings = { ...options.settings }
     this.ai = new AiModelManager(
       this.settings.aiVoiceId,
@@ -348,13 +362,13 @@ export class ReaderController {
   }
 
   /**
-   * Applies a saved listening correction immediately. Debounced by the caller:
-   * both "save locally" and "submit issue" emit the same `saved` event.
+   * Applies a saved listening correction. Debounced by the caller: both "save
+   * locally" and "submit issue" emit the same `saved` event.
    *
-   * The overlay changes without a full-book rescan. If the offline runtime is
-   * already initialised we release it so the next sentence re-runs loadPack()
-   * with the new lexiconOverlay; its fingerprint then forces a fresh worker.
-   * Returns false when nothing changed, so no needless rebuild occurs.
+   * E1: the overlay is hot-swapped into the worker's JS frontend, so the next
+   * sentence uses the new reading without releasing the offline runtime or
+   * re-speaking the current sentence. Only on failure do we fall back to the
+   * old full re-init. Returns false when nothing changed.
    */
   applyLivePronunciations(overlay: string, hash: string): boolean {
     if (this.destroyed) return false
@@ -362,10 +376,35 @@ export class ReaderController {
     if (!changed) return false
     if (this.aiSpeech.initialized) {
       this.clearTransientUnits()
-      this.releaseAiRuntime()
-      if (this.isPlaying) this.speakCurrent()
+      // Fall back to the full re-init when the driver has no hot-swap (older
+      // runtime) — keeps the correction effective in every environment.
+      if (typeof this.aiSpeech.updateOverlay !== 'function') {
+        this.releaseAiRuntime()
+        if (this.isPlaying) this.speakCurrent()
+        return true
+      }
+      const lang = this.aiVoiceLang()
+      void this.aiSpeech.updateOverlay(lang, overlay).then((result) => {
+        if (this.destroyed) return
+        if (!result.ok) {
+          // Fall back to the original behaviour if the hot swap failed.
+          this.releaseAiRuntime()
+          if (this.isPlaying) this.speakCurrent()
+          return
+        }
+        if (result.nativeStale) {
+          // The native FST instance keeps the old lexicon until its next
+          // rebuild; the application G2P path (直输) is already correct.
+          this.options.onToast('读音已更新，下一句生效；个别使用原生读法的句子将在下次重新载入后更新。')
+        }
+      })
     }
     return true
+  }
+
+  private aiVoiceLang(): 'en' | 'zh' {
+    const voice = this.ai?.getVoice(this.settings.aiVoiceId)
+    return voice?.lang === 'en' ? 'en' : 'zh'
   }
 
   getFeedbackSnapshot(): FeedbackSnapshot | null {

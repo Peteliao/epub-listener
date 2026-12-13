@@ -34,6 +34,8 @@ const TOKEN_SYMBOLS = [
   'ni3', 'hao3', 'xue2', 'hui4', 'ji4', 'kuai4', 'zhong4', 'chong2', 'qing4',
   'yin2', 'xing2', 'hang2', 'shi4', 'jie4', 'xie4', 'tian1', 'di4', 'da2', 'le',
   ',', '.', '!', '?', '"',
+  // A3: digit-by-digit readings exist in the real tokens.txt.
+  'ling2', 'yi1', 'er4', 'san1', 'si4', 'wu3', 'liu4', 'qi1', 'ba1', 'jiu3',
 ]
 const TOKENS_TEXT = TOKEN_SYMBOLS.map((symbol, id) => `${symbol} ${id}`).join('\n')
 const MODEL_PARTS = [
@@ -305,12 +307,21 @@ describe('Matcha application frontend golden tokens', () => {
     })
   })
 
-  it.each(['你好龘', '你好abc', '你好2', '你好\u0301'])(
+  it.each(['你好龘', '你好abc', '你好\u0301'])(
     'rejects uncovered Han/alphanumeric/mark text instead of swallowing it: %s',
     (text) => {
       expect(frontend(text)).toMatchObject({ supported: false, tokens: [] })
     },
   )
+
+  it('voices Arabic digits instead of rejecting them (A3)', () => {
+    expect(frontend('你好2')).toMatchObject({ supported: true, tokens: ['ni3', 'hao3', 'er4'] })
+  })
+
+  it('voices digit zero with the trained toned ling2 (A3 fix)', () => {
+    // `ling` is toneless and untrained; only `ling2` is safe for this model.
+    expect(frontend('你好0')).toMatchObject({ supported: true, tokens: ['ni3', 'hao3', 'ling2'] })
+  })
 
   it('coverage scans reject unknown Han but leave native-managed numbers alone', () => {
     expect(coverage('你好2，v1.2.3。')).toEqual({ supported: true, tokens: [] })
@@ -334,12 +345,37 @@ describe('Matcha application frontend golden tokens', () => {
     expect(inventory.tokens.has('ni3')).toBe(true)
   })
 
-  it('rejects an invalid longest lexicon row instead of silently using shorter readings', () => {
+  it('strict mode still rejects an invalid longest lexicon row', () => {
     expect(frontendWith(
       '你好',
       '你 ni3\n好 hao3\n你好 ni3 unknown-phone\n',
       'ni3 1\nhao3 2\n',
     )).toMatchObject({ supported: false, reason: 'invalid-lexicon-entry' })
+  })
+
+  it('degrade mode treats an invalid row as absent and falls back to shorter readings', () => {
+    pureContext.input = '你好'
+    pureContext.lexicon = '你 ni3\n好 hao3\n你好 ni3 unknown-phone\n'
+    pureContext.tokens = 'ni3 1\nhao3 2\n'
+    const result = runInContext(
+      'matchaTextToTokens(input, createMatchaFrontend(lexicon, tokens), { degrade: true })',
+      pureContext,
+    ) as FrontendResult & { degraded: Array<{ kind: string; value: string }> }
+    expect(result).toMatchObject({ supported: true, tokens: ['ni3', 'hao3'] })
+    expect(result.degraded).toEqual([{ kind: 'invalid-lexicon-row', value: '你好' }])
+  })
+
+  it('degrade mode skips an uncovered Han and keeps the rest of the sentence', () => {
+    pureContext.input = '你好龘，世界'
+    pureContext.lexicon = PATCHED_LEXICON
+    pureContext.tokens = TOKENS_TEXT
+    const result = runInContext(
+      'matchaTextToTokens(input, createMatchaFrontend(lexicon, tokens), { degrade: true })',
+      pureContext,
+    ) as FrontendResult & { degraded: Array<{ kind: string; value: string }> }
+    expect(result.supported).toBe(true)
+    expect(result.tokens).not.toContain('da2')
+    expect(result.degraded).toEqual([{ kind: 'uncovered-char', value: '龘' }])
   })
 })
 
@@ -468,20 +504,19 @@ describe('Sherpa worker Matcha frontend', () => {
   })
 
   it.each([undefined, 'matcha-g2p-v1'])(
-    'stops before generation when native text contains an uncovered Han: %s',
+    'skips an uncovered Han at sentence level and still speaks the rest: %s',
     async (frontendVersion) => {
       const worker = runtime()
       await ready(worker)
       worker.send(synth('missing-han', '你好\u2060龘', { frontendVersion }))
       await worker.drain()
 
-      expect(worker.generateWithConfig).not.toHaveBeenCalled()
-      expect(worker.generate).not.toHaveBeenCalled()
+      // A2: one unknown character no longer aborts the session. The other
+      // segments are synthesised and the skip is reported as a diagnostic.
+      expect(worker.generateWithConfig).toHaveBeenCalled()
+      expect(result(worker, 'missing-han')).toMatchObject({ type: 'result' })
       expect(worker.messages.at(-1)).toMatchObject({
-        type: 'error',
-        jobId: 'missing-han',
-        code: 'uncovered-text',
-        message: expect.stringContaining('龘'),
+        degraded: expect.arrayContaining([{ kind: 'uncovered-char', value: '龘' }]),
       })
     },
   )
@@ -516,15 +551,45 @@ describe('Sherpa worker Matcha frontend', () => {
     }
   })
 
-  it('keeps the request uncovered when pinyin-pro returns no model token', async () => {
+  it('aliases all six GB2312 model-gap phones on fallback (A2)', () => {
+    const lexicon = '好 hao3\n'
+    const tokensText = 'hao3 1\nheng1 2\nen2 3\nen3 4\nen4 5\nshui2 6\nzhe4 7\nte4 8\n'
+    const context = pureContext as Record<string, unknown> & {
+      self: Record<string, unknown>
+    }
+    const cases: Array<[string, string, string]> = [
+      ['哼', 'hng', 'heng1'], ['嗯', 'ng2', 'en2'], ['嗯', 'ng3', 'en3'],
+      ['嗯', 'ng4', 'en4'], ['谁', 'shei2', 'shui2'], ['这', 'zhei4', 'zhe4'],
+      ['忒', 'tei1', 'te4'],
+    ]
+    for (const [char, reading, expected] of cases) {
+      context.self.pinyinPro = { pinyin: () => [reading] }
+      context.input = `${char}好`
+      context.lexicon = lexicon
+      context.tokens = tokensText
+      const result = runInContext(
+        'matchaTextToTokens(input, createMatchaFrontend(lexicon, tokens))',
+        context,
+      ) as FrontendResult
+      expect(result, `${char}/${reading}`).toMatchObject({
+        supported: true, tokens: [expected, 'hao3'],
+      })
+    }
+    delete context.self.pinyinPro
+  })
+
+  it('skips the character when pinyin-pro returns no usable model token', async () => {
     const worker = runtime()
     await ready(worker)
     worker.self.pinyinPro = { pinyin: () => ['bogus9'] }
     worker.send(synth('pinyin-uncovered', '你好⁠龘', { frontendVersion: 'matcha-g2p-v1' }))
     await worker.drain()
 
-    expect(worker.generateWithConfig).not.toHaveBeenCalled()
-    expect(worker.messages.at(-1)).toMatchObject({ type: 'error', code: 'uncovered-text' })
+    expect(worker.generateWithConfig).toHaveBeenCalled()
+    expect(result(worker, 'pinyin-uncovered')).toMatchObject({ type: 'result' })
+    expect(worker.messages.at(-1)).toMatchObject({
+      degraded: expect.arrayContaining([{ kind: 'uncovered-char', value: '龘' }]),
+    })
   })
 
   it('falls back the whole request to native number handling', async () => {
@@ -538,6 +603,22 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(result(worker, 'native-number')).toMatchObject({ frontend: 'native-fallback' })
   })
 
+  it('voices residual Arabic digits instead of falling back the whole request', async () => {
+    const worker = runtime()
+    await ready(worker)
+    worker.send(synth('digits', '你好1973'))
+    await worker.drain()
+
+    // A3: digits become individual digit tokens, so this stays on the
+    // application G2P frontend rather than the native fallback path.
+    expect(result(worker, 'digits')).toMatchObject({
+      frontend: 'matcha-g2p-v1',
+    })
+    expect(worker.generateWithConfig.mock.calls[0]![1].tokens?.[0]).toEqual([
+      'ni3', 'hao3', 'yi1', 'jiu3', 'qi1', 'san1',
+    ])
+  })
+
   it('keeps an explicit native mode for controlled comparison', async () => {
     const worker = runtime()
     await ready(worker)
@@ -549,7 +630,7 @@ describe('Sherpa worker Matcha frontend', () => {
     expect(result(worker, 'native-mode')).toMatchObject({ frontend: 'native', tokenCount: null })
   })
 
-  it('reports an invalid effective lexicon entry instead of synthesizing around it', async () => {
+  it('synthesizes around an invalid lexicon row at sentence level instead of aborting', async () => {
     const worker = runtime({
       lexicon: '你 ni3\n好 hao3\n你好 ni3 unknown-phone\n',
     })
@@ -557,11 +638,10 @@ describe('Sherpa worker Matcha frontend', () => {
     worker.send(synth('invalid-reading', '你好'))
     await worker.drain()
 
-    expect(worker.generateWithConfig).not.toHaveBeenCalled()
+    expect(worker.generateWithConfig).toHaveBeenCalled()
+    expect(result(worker, 'invalid-reading')).toMatchObject({ type: 'result' })
     expect(worker.messages.at(-1)).toMatchObject({
-      type: 'error',
-      code: 'invalid-lexicon-entry',
-      message: expect.stringContaining('读音无效'),
+      degraded: [{ kind: 'invalid-lexicon-row', value: '你好' }],
     })
   })
 
@@ -664,13 +744,14 @@ describe('Sherpa worker Matcha frontend', () => {
     async (frontendVersion) => {
       const worker = runtime()
       await ready(worker)
-      worker.send(synth('fallback', '你好\u2060 2', { frontendVersion }))
+      worker.send(synth('fallback', '你好\u2060 abc', { frontendVersion }))
       await worker.drain()
 
       // No first-part token synthesis may happen before the second part fails.
+      // Latin letters (unlike digits, which A3 voices) remain unsupported.
       expect(worker.generateWithConfig.mock.calls.map(([input, config]) => [input, config.tokens])).toEqual([
         ['你好', undefined],
-        ['2', undefined],
+        ['abc', undefined],
       ])
       expect(result(worker, 'fallback')).toMatchObject({
         frontend: 'native-fallback',
@@ -706,6 +787,28 @@ describe('Sherpa worker Matcha frontend', () => {
     worker.send(synth('overlay', '重庆'))
     await worker.drain()
     expect(worker.generateWithConfig.mock.calls[0]![1].tokens).toEqual([['chong2', 'qing4']])
+  })
+
+  it('hot-swaps the overlay with set-overlay without a full re-init (E1)', async () => {
+    const worker = runtime()
+    await ready(worker)
+    // Default overlay reads 重庆 as chong2.
+    worker.send(synth('before', '重庆'))
+    await worker.drain()
+    expect(worker.generateWithConfig.mock.calls.at(-1)![1].tokens).toEqual([['chong2', 'qing4']])
+
+    // Hot-swap to a new overlay that restores 重庆 → zhong4.
+    worker.send({ type: 'set-overlay', lang: 'zh', epoch: 7, lexiconOverlay: '重庆 zhong4 qing4\n' })
+    await worker.drain()
+    expect(worker.messages.at(-1)).toMatchObject({ type: 'overlay-updated', ok: true })
+
+    worker.generateWithConfig.mockClear()
+    worker.send(synth('after', '重庆'))
+    await worker.drain()
+    // JS frontend (直输 path) immediately uses the new reading; no re-init.
+    expect(worker.generateWithConfig.mock.calls[0]![1].tokens).toEqual([['zhong4', 'qing4']])
+    // The model instance was never torn down.
+    expect(worker.instance.free).not.toHaveBeenCalled()
   })
 
   it('honors U+200B whole-word protection in the worker frontend', async () => {
@@ -905,6 +1008,19 @@ describe('context polyphone readings', () => {
     expect(windows).toEqual(['重庆'])
   })
 
+  it('rejects an untrained toneless contextual reading (不 → bu)', () => {
+    const lexicon = '不 bu4\n对 dui4\n'
+    const tokensText = 'bu4 1\nbu 2\ndui4 3\n'
+    withToolkit((text) => {
+      return Array.from(text, (char) => (char === '不' ? 'bu' : 'dui4'))
+    }, () => {
+      // `bu` exists in tokens.txt but was never trained; keep the lexicon base
+      // reading instead of emitting a strange/silent syllable.
+      expect(tokens('不对', lexicon, tokensText))
+        .toEqual({ supported: true, tokens: ['bu4', 'dui4'] })
+    })
+  })
+
   it('keeps a longer lexicon word ahead of the context reading', () => {
     const pinyin = vi.fn(() => ['chong2'])
     withToolkit(pinyin, () => {
@@ -970,5 +1086,49 @@ describe('context polyphone readings', () => {
     expect(read('重庆')).toEqual({ supported: true, tokens: ['chong2', 'qing4'] })
     expect(read('一天')).toEqual({ supported: true, tokens: ['yi4', 'tian1'] })
     expect(read('不对')).toEqual({ supported: true, tokens: ['bu2', 'dui4'] })
+  })
+})
+
+describe('B1 noun 地 vs adverbial 地 (real lexicon)', () => {
+  const root = new URL('../', import.meta.url)
+  const realLexicon =
+    readFileSync(new URL('public/models/matcha-icefall-zh-baker/lexicon.v3.txt', root), 'utf8') +
+    '\n' +
+    readFileSync(new URL('src/core/tts/polyphones.v1.txt', root), 'utf8')
+  const realTokens = readFileSync(
+    new URL('public/models/matcha-icefall-zh-baker/tokens.txt', root), 'utf8',
+  )
+  const ctx = createContext({ self: {}, TextDecoder, TextEncoder })
+  runInContext(source, ctx)
+  ;(ctx as Record<string, unknown>).dictLex = realLexicon
+  ;(ctx as Record<string, unknown>).dictTok = realTokens
+  ;(ctx as Record<string, unknown>).dictFe = runInContext(
+    'createMatchaFrontend(dictLex, dictTok)', ctx,
+  )
+  function read(text: string): string[] {
+    ;(ctx as Record<string, unknown>).dictInput = text
+    const result = runInContext(
+      'matchaTextToTokens(dictInput, dictFe)', ctx,
+    ) as FrontendResult
+    return result.supported ? result.tokens : [`FAIL:${result.reason}`]
+  }
+
+  it('reads noun 地 as di4 in high-precision contexts', () => {
+    for (const text of ['晋地', '鲁地', '地上', '占地', '之地', '天地之间', '地面', '地点']) {
+      expect(read(text), text).toContain('di4')
+    }
+  })
+
+  it('keeps adverbial 地 as de before right-side verbs (B1 regression)', () => {
+    // These used to be flipped to di4 by the follower set 上/下/面/点/步/带.
+    expect(read('悄悄地上楼')).toContain('de')
+    expect(read('慢慢地下山')).toContain('de')
+    expect(read('勇敢地面对')).toContain('de')
+    expect(read('坚定地点头')).toContain('de')
+    expect(read('优雅地步入')).toContain('de')
+    expect(read('温柔地带她走')).toContain('de')
+    for (const text of ['悄悄地上楼', '慢慢地下山', '勇敢地面对', '坚定地点头', '优雅地步入', '温柔地带她走']) {
+      expect(read(text), text).not.toContain('di4')
+    }
   })
 })
