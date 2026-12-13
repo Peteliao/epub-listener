@@ -53,6 +53,10 @@ export function auditG2pContext(examples, assets, options = {}) {
         word: current.word,
         left: item.left,
         right: item.right,
+        // B4: keep the full context so a mismatch can become a golden-set
+        // candidate (text + occurrence + expected phone) without re-deriving it.
+        text: item.text,
+        occurrence,
       })
     }
   }

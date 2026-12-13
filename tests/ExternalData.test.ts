@@ -37,4 +37,16 @@ describe('2026-11-23 外部 ByteDance/zh-wiki 派生资料', () => {
     expect(result.mismatches[0].char).toBe('行')
     expect(summarizeProsody([{ left: '甲', right: '，可是乙', level: 3 }]).connectives).toBe(1)
   })
+
+  it('B4: mismatch keeps full context for a golden-set candidate', async () => {
+    const { auditG2pContext } = await loadExternal()
+    const assets = { effective: new Map([['银行', 'yin2 hang2']]), maxLength: 2 }
+    const examples = [
+      { char: '行', reading: 'xing2', text: '他去银行。', index: 3, left: '他去银', right: '。' },
+    ]
+    const mismatch = auditG2pContext(examples, assets).mismatches[0]
+    expect(mismatch.text).toBe('他去银行。')
+    expect(mismatch.occurrence).toBe(1)
+    expect(mismatch.word).toBe('银行')
+  })
 })

@@ -244,4 +244,13 @@ describe('2026-11-23 第十八轮：统一质量状态', () => {
     }))
     expect(report.status).toBe('FAIL')
   })
+
+  it('B4: external mismatch count is a convergence metric, not a gate', async () => {
+    const { buildQualityReport, formatQualityReport } = await loadReport()
+    const report = buildQualityReport(passInputs({ externalMismatches: 80 }))
+    expect(report.externalMismatches).toBe(80)
+    // Advisory only: it must not worsen the status of otherwise-passing inputs.
+    expect(report.status).toBe('PASS')
+    expect(String(formatQualityReport(report))).toContain('外部语料不一致待处理')
+  })
 })

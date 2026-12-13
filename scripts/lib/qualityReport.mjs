@@ -74,6 +74,9 @@ export function buildQualityReport(inputs = {}) {
   const blindReveals = inputs.blindReveals ?? []
   const oovRecall = inputs.oovRecall
   const selfIteration = inputs.selfIteration
+  // B4: external-corpus disagreements awaiting human review. A convergence
+  // metric only — not a gate input (advisory corpus never auto-edits readings).
+  const externalMismatches = Math.max(0, Number(inputs.externalMismatches) || 0)
 
   const required = gates.filter((gate) => gate?.required && !gate.skipped)
   const deterministicErrors = required
@@ -154,6 +157,7 @@ export function buildQualityReport(inputs = {}) {
     envelopeFailures: envelopeFailures.length,
     sUncertain: sUncertain.length,
     oovSample,
+    externalMismatches,
     blind,
     envelope: {
       pass: envelope.filter((item) => item.decision === 'PASS').length,
@@ -193,6 +197,7 @@ export function formatQualityReport(report) {
     `| 高置信度包络异常 | ${report.envelopeFailures} |`,
     `| S 级定位不确定 | ${report.sUncertain} |`,
     `| 高风险待复听 | ${report.highRiskListening}（包络 ${report.needsListening} + OOV 抽样 ${report.oovSample}） |`,
+    `| 外部语料不一致待处理 | ${report.externalMismatches ?? 0}（B4 收敛趋势，advisory） |`,
     `| 盲听评分变化 | ${blindLine} |`,
     `| 历史回归 | ${report.regression.status}（失败 ${report.regression.failures ?? '—'}） |`,
     `| 声学冒烟 | ${report.performance.status} · ${report.performance.synthSmokeMs ?? '—'}ms |`,

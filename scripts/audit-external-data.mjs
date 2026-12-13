@@ -15,6 +15,9 @@ import {
 const DATA = resolve(ROOT, 'scripts/data/bytedance-zh-wiki')
 const OUT = resolve(ROOT, 'scripts/out/external-g2p-report.json')
 const SUMMARY = resolve(ROOT, 'scripts/out/external-g2p-report.md')
+// B4: advisory mismatches become golden-set candidates for human review. Never
+// auto-edits the lexicon/overlay — the file is a queue, not a patch.
+const CANDIDATES = resolve(ROOT, 'scripts/out/external-candidates.jsonl')
 
 async function main() {
   const assets = await loadMatchaAssets()
@@ -25,6 +28,28 @@ async function main() {
   const report = { generatedAt: new Date().toISOString(), g2p, prosody }
   mkdirSync(resolve(ROOT, 'scripts/out'), { recursive: true })
   writeFileSync(OUT, `${JSON.stringify(report, null, 2)}\n`, 'utf8')
+
+  // B4: one golden-set candidate per mismatch. `readings` uses the external
+  // corpus' expected phone so a reviewer can compare it against the current
+  // reading; `status` marks it as awaiting human listening, never auto-applied.
+  const candidates = g2p.mismatches.map((item, index) => ({
+    id: `external-${String(index + 1).padStart(3, '0')}-${item.char}`,
+    text: item.text ?? `${item.left ?? ''}${item.char}${item.right ?? ''}`,
+    readings: [[item.char, item.occurrence ?? 1, item.expected]],
+    word: item.word,
+    left: item.left,
+    right: item.right,
+    actual: item.actual,
+    expected: item.expected,
+    status: 'needs-review',
+    source: 'external-data',
+  }))
+  writeFileSync(
+    CANDIDATES,
+    `# 外部语料不一致候选（B4）：人工复听后并入 golden-candidates / readingRules，不自动改读音\n`
+      + `${candidates.map((item) => JSON.stringify(item)).join('\n')}\n`,
+    'utf8',
+  )
 
   const byChar = new Map()
   for (const item of g2p.mismatches) {
@@ -46,6 +71,7 @@ async function main() {
   }
   writeFileSync(SUMMARY, `${lines.join('\n')}\n`, 'utf8')
   console.log(`外部语料对照：g2p ${g2p.matches}/${g2p.total}；韵律边界 ${prosody.total}`)
+  console.log(`待审候选 ${candidates.length} 条：${CANDIDATES}`)
   console.log(`报告 ${SUMMARY}`)
 }
 

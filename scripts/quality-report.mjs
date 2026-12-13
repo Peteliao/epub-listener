@@ -55,6 +55,9 @@ function main() {
   const gateOov = resolve(OUT, 'gate-oov-recall.jsonl')
   const oov = readOov(existsSync(gateOov) ? gateOov : resolve(OUT, 'oov-recall.jsonl'))
   const selfIteration = readJson(resolve(OUT, 'self-iteration-verify.json'))
+  // B4: external disagreement count as a convergence trend (advisory only).
+  const externalReport = readJson(resolve(OUT, 'external-g2p-report.json'))
+  const externalMismatches = externalReport?.g2p?.mismatches?.length ?? 0
   const reveals = blindReveals()
   const experimentId = gateData?.provenance?.experimentId ?? undefined
 
@@ -75,6 +78,7 @@ function main() {
     gates: gateData?.gates ?? [],
     envelope: envelopeData?.results ?? [],
     oovRecall: { sample: oov.sample },
+    externalMismatches,
     blindReveals: reveals,
     selfIteration,
     provenance: {
