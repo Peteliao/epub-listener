@@ -1,3 +1,5 @@
+import { WORKER_GAP_MS } from '@/core/text/pauseBudget'
+
 export type ReaderTheme =
   | 'paper'
   | 'sepia'
@@ -162,7 +164,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   groupSentences: true,
   skipEnglishWhenLocked: true,
   pausePreset: 'standard',
-  dialogueGapMs: 60,
+  dialogueGapMs: WORKER_GAP_MS.dialogueDefault,
   labNoiseScale: null,
   labSilenceScale: 1,
   labNativeFrontend: false,

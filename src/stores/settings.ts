@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { WORKER_GAP_MS } from '@/core/text/pauseBudget'
 import {
   DEFAULT_SETTINGS,
   READER_PALETTES,
@@ -146,7 +147,7 @@ function sanitize(raw: unknown): ReaderSettings {
 
   const dialogueGapMs =
     typeof source.dialogueGapMs === 'number' && Number.isFinite(source.dialogueGapMs)
-      ? Math.min(80, Math.max(40, Math.round(source.dialogueGapMs)))
+      ? Math.min(WORKER_GAP_MS.dialogueMax, Math.max(WORKER_GAP_MS.dialogueMin, Math.round(source.dialogueGapMs)))
       : DEFAULT_SETTINGS.dialogueGapMs
 
   const labNoiseScale =

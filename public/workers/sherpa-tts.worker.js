@@ -240,11 +240,27 @@ function joinSeamlessUtteranceAudio(results, sampleRate, fadeMs = SEAMLESS_FADE_
   return { samples, sampleRate }
 }
 
-function joinSegmentedAudio(results, sampleRate, segments, dialogueGapMs = DEFAULT_DIALOGUE_GAP_MS) {
-  const gapMs = Math.min(
-    MAX_DIALOGUE_GAP_MS,
-    Math.max(MIN_DIALOGUE_GAP_MS, Number(dialogueGapMs) || DEFAULT_DIALOGUE_GAP_MS),
+// D1: scale the three Worker join gaps by the pause preset and speech rate.
+// Mirrors scaledWorkerGapMs() in src/core/text/pauseBudget.ts — keep in sync.
+// At scale=1 and rate=1 every gap is byte-identical to the original constants.
+function scaleGapMs(baseMs, scale, rate, bounds) {
+  const preference = Math.min(1.5, Math.max(0.5, scale || 1))
+  const speechRate = Math.min(2, Math.max(0.5, rate || 1))
+  const rateScale = speechRate === 1 ? 1 : Math.sqrt(speechRate)
+  const scaled = (baseMs * preference) / rateScale
+  return Math.round(Math.min(bounds?.max ?? Infinity, Math.max(bounds?.min ?? 0, scaled)))
+}
+
+function joinSegmentedAudio(results, sampleRate, segments, dialogueGapMs = DEFAULT_DIALOGUE_GAP_MS, pauseScale = 1, rate = 1) {
+  const gapMs = scaleGapMs(
+    Math.min(
+      MAX_DIALOGUE_GAP_MS,
+      Math.max(MIN_DIALOGUE_GAP_MS, Number(dialogueGapMs) || DEFAULT_DIALOGUE_GAP_MS),
+    ),
+    pauseScale, rate,
   )
+  const utteranceMs = scaleGapMs(UTTERANCE_RESET_GAP_MS, pauseScale, rate)
+  const clauseMs = scaleGapMs(LONG_CLAUSE_GAP_MS, pauseScale, rate)
   const groups = []
   let current = { items: [results[0]], gapBefore: 0 }
   for (let index = 1; index < results.length; index += 1) {
@@ -255,8 +271,8 @@ function joinSegmentedAudio(results, sampleRate, segments, dialogueGapMs = DEFAU
       current = {
         items: [results[index]],
         gapBefore: joinBefore === 'dialogue' ? gapMs
-          : joinBefore === 'clause' ? LONG_CLAUSE_GAP_MS
-            : UTTERANCE_RESET_GAP_MS,
+          : joinBefore === 'clause' ? clauseMs
+            : utteranceMs,
       }
     }
   }
@@ -1644,6 +1660,8 @@ async function synthesize(data) {
         rendered[0].sampleRate || slot.sampleRate,
         resetSegments,
         data.dialogueGapMs,
+        data.pauseScale,
+        config.speed,
       )
       : generate(directTokens ? '' : text, directTokens || undefined)
     if (!result || !result.samples || result.samples.length === 0) {

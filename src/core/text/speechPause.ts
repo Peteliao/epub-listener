@@ -4,6 +4,8 @@ export {
   PAUSE_MS,
   lastSpeechChar,
   sentenceGapMs,
+  scaledWorkerGapMs,
+  WORKER_GAP_MS,
   type SentenceGapOptions,
 } from './pauseBudget'
 import { CLAUSE, TERMINAL, lastSpeechChar } from './pauseBudget'

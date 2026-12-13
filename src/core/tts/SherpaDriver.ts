@@ -20,6 +20,7 @@ import {
   flightRecorder,
   isDocumentHidden,
 } from '@/core/system/FlightRecorder'
+import { WORKER_GAP_MS } from '@/core/text/pauseBudget'
 import type { RealLoadResult, RealLoadStep } from '@/core/system/LockScreenProbe'
 
 export type MatchaFrontendVersion = 'matcha-g2p-v1' | 'native'
@@ -36,6 +37,8 @@ export interface SherpaSynthesisOptions {
   tokens?: readonly string[]
   /** Dialogue/strong-terminal pause inserted between independent Matcha requests. */
   dialogueGapMs?: number
+  /** D1: pause preset scale applied to Worker join gaps (1 = unchanged). */
+  pauseScale?: number
 }
 
 export interface SherpaSpeakOptions extends SherpaSynthesisOptions {
@@ -176,6 +179,7 @@ interface SynthesisRequest {
   frontendVersion?: MatchaFrontendVersion
   tokens?: readonly string[]
   dialogueGapMs: number
+  pauseScale: number
 }
 
 interface PrefetchPlan {
@@ -226,13 +230,16 @@ interface RuntimeSlot {
   stats: SynthStats
 }
 
-const CACHE_LIMIT = 8
+// E3: byte limits are the primary LRU constraint; the count cap is a loose
+// backstop so a few short clips plus a pinned lookback are not dropped early.
+const CACHE_LIMIT = 16
 const AUDIO_CACHE_BYTE_LIMIT = 16 * 1024 * 1024
 const WAV_CACHE_BYTE_LIMIT = 8 * 1024 * 1024
 const MAX_PENDING = 3
-const DEFAULT_DIALOGUE_GAP_MS = 60
-const MIN_DIALOGUE_GAP_MS = 40
-const MAX_DIALOGUE_GAP_MS = 80
+// D1: dialogue join gap constants live in pauseBudget.ts (single source).
+const DEFAULT_DIALOGUE_GAP_MS = WORKER_GAP_MS.dialogueDefault
+const MIN_DIALOGUE_GAP_MS = WORKER_GAP_MS.dialogueMin
+const MAX_DIALOGUE_GAP_MS = WORKER_GAP_MS.dialogueMax
 const INIT_TIMEOUT_MS = 120_000
 const HOJO_INIT_TIMEOUT_MS = 180_000
 const SYNTH_TIMEOUT_MS = 25_000
@@ -301,13 +308,14 @@ function synthesisKey(
   frontendVersion?: MatchaFrontendVersion,
   tokens?: readonly string[],
   dialogueGapMs = 60,
+  pauseScale = 1,
 ): string {
   const frontend = tokens
     ? `tokens:${JSON.stringify(tokens)}`
     : frontendVersion ?? (engine === 'sherpa' && lang === 'zh' ? 'matcha-g2p-v1' : 'native')
   return `${engine}|${lang}|${speakerId}|${rate.toFixed(2)}|${silenceScale.toFixed(
     2,
-  )}|${volume.toFixed(2)}|${frontend}|${dialogueGapMs}|${text}`
+  )}|${volume.toFixed(2)}|${frontend}|${dialogueGapMs}|${pauseScale.toFixed(2)}|${text}`
 }
 
 /** Hojo generates at 1×; the media element applies the reading rate. */
@@ -368,6 +376,8 @@ export class SherpaDriver {
   private readonly pending = new Map<string, PendingSynth>()
   private readonly sink = new MediaAudioSink()
   private readonly activeCacheKeys = new Set<string>()
+  /** E3: keys kept across prefetch updates so 回看上一句 reuses the same wave. */
+  private readonly lookbackPinnedKeys = new Set<string>()
   private workerProbe: {
     releasedModelBytes: number
     heapBytes: number
@@ -918,6 +928,28 @@ export class SherpaDriver {
         this.activeCacheKeys.add(this.synthesisRequest(option).key)
       } catch {
         // Invalid options surface when playback actually requests the clip.
+      }
+    }
+  }
+
+  /**
+   * E3: keep a just-played clip pinned so 回看上一句 reuses the same rendered
+   * wave instead of synthesising a different random variant. Bounded to a few
+   * keys; older pins are dropped FIFO.
+   */
+  pinLookback(options: readonly SherpaSynthesisOptions[]): void {
+    for (const option of options) {
+      try {
+        const key = this.synthesisRequest(option).key
+        this.lookbackPinnedKeys.delete(key)
+        this.lookbackPinnedKeys.add(key)
+        while (this.lookbackPinnedKeys.size > 4) {
+          const oldest = this.lookbackPinnedKeys.values().next().value
+          if (oldest === undefined) break
+          this.lookbackPinnedKeys.delete(oldest)
+        }
+      } catch {
+        // Invalid options are ignored; playback will surface them.
       }
     }
   }
@@ -1530,6 +1562,8 @@ export class SherpaDriver {
     const speed = synthesisRate(engine, options.rate)
     const silenceScale = options.silenceScale ?? 1
     const volume = options.volume ?? 1
+    // D1: clamp to the same bounds as sentenceGapMs; 1 keeps gaps unchanged.
+    const pauseScale = Math.min(1.5, Math.max(0.5, options.pauseScale ?? 1))
     const tokens = normalizeTokens(options.tokens)
     const frontendVersion = tokens || lang !== 'zh' || engine !== 'sherpa'
       ? undefined
@@ -1553,6 +1587,7 @@ export class SherpaDriver {
         frontendVersion,
         tokens,
         dialogueGapMs,
+        pauseScale,
       ),
       text: options.text,
       lang,
@@ -1564,6 +1599,7 @@ export class SherpaDriver {
       frontendVersion,
       tokens,
       dialogueGapMs,
+      pauseScale,
     }
   }
 
@@ -1587,7 +1623,7 @@ export class SherpaDriver {
 
   private requestBuffer(request: SynthesisRequest, idle = false): Promise<AudioBuffer> {
     const { key, text, lang, engine, speed, speakerId, silenceScale, volume,
-      frontendVersion, tokens, dialogueGapMs } = request
+      frontendVersion, tokens, dialogueGapMs, pauseScale } = request
     const slot = this.slots[lang]
     const cached = slot.cache.get(key)
     if (cached) {
@@ -1661,6 +1697,7 @@ export class SherpaDriver {
         silenceScale,
         volume,
         dialogueGapMs,
+        pauseScale,
         ...(frontendVersion ? { frontendVersion } : {}),
         ...(tokens ? { tokens: [...tokens] } : {}),
       })
@@ -1866,6 +1903,7 @@ export class SherpaDriver {
     return (
       this.hasPendingKey(key) ||
       this.activeCacheKeys.has(key) ||
+      this.lookbackPinnedKeys.has(key) ||
       Boolean(this.prefetchPlan?.watched.has(key))
     )
   }

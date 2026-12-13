@@ -1091,6 +1091,12 @@ export class ReaderController {
   previousSentence(): void {
     if (this.destroyed || !this.initialized || this.chapterLoading) return
 
+    // E3: keep the current clip's rendered wave pinned so coming back to it
+    // reuses the same audio instead of synthesising a different random variant.
+    if (this.activeChunk && this.chineseOfflineActive()) {
+      this.aiSpeech.pinLookback([this.aiRequest(this.activeChunk)])
+    }
+
     const previous = this.previousUnit()
     if (previous) {
       this.seekToSentence(previous.start)
@@ -2240,6 +2246,9 @@ export class ReaderController {
       volume: chunk.lang === 'en' ? this.settings.englishVolume : 1,
       silenceScale: this.settings.labSilenceScale,
       dialogueGapMs: this.settings.dialogueGapMs,
+      // D1: pause preset scales the Worker join gaps; 1 at 'standard' keeps
+      // the previous behaviour byte-for-byte.
+      pauseScale: PAUSE_PRESET_SCALES[this.settings.pausePreset],
       frontendVersion:
         chunk.lang === 'en'
           ? undefined

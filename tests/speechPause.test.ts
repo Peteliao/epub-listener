@@ -3,6 +3,8 @@ import {
   ensureSpeechEnd,
   lastSpeechChar,
   sentenceGapMs,
+  scaledWorkerGapMs,
+  WORKER_GAP_MS,
 } from '../src/core/text/speechPause'
 
 describe('lastSpeechChar', () => {
@@ -92,5 +94,26 @@ describe('sentenceGapMs', () => {
       sentenceGapMs('他走了。', { grouped: true, paragraphEnd: true, scale: 1.25 }),
     ).toBe(400)
     expect(sentenceGapMs('他走了。', { scale: 1.25 })).toBe(263)
+  })
+})
+
+describe('D1 scaledWorkerGapMs (Worker join gaps)', () => {
+  it('is byte-identical at scale=1, rate=1', () => {
+    expect(scaledWorkerGapMs(WORKER_GAP_MS.utteranceReset, 1, 1)).toBe(120)
+    expect(scaledWorkerGapMs(WORKER_GAP_MS.dialogueDefault, 1, 1)).toBe(60)
+    expect(scaledWorkerGapMs(WORKER_GAP_MS.longClause, 1, 1)).toBe(35)
+  })
+
+  it('scales by pause preset and sqrt(rate)', () => {
+    expect(scaledWorkerGapMs(120, 1.25, 1)).toBe(150)
+    expect(scaledWorkerGapMs(120, 1, 2)).toBe(85) // 120 / sqrt(2)
+    expect(scaledWorkerGapMs(60, 0.8, 0.5)).toBe(68) // 60*0.8*sqrt(2)
+  })
+
+  it('respects safety bounds and clamps scale/rate', () => {
+    expect(scaledWorkerGapMs(60, 3, 1, { min: 40, max: 80 })).toBe(80)
+    expect(scaledWorkerGapMs(60, 0.1, 1, { min: 40, max: 80 })).toBe(40)
+    // extreme inputs are clamped like sentenceGapMs (0.5..1.5, 0.5..2)
+    expect(scaledWorkerGapMs(120, 99, 99)).toBe(scaledWorkerGapMs(120, 1.5, 2))
   })
 })
