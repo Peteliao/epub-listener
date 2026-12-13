@@ -34,6 +34,8 @@ describe('history replay baseline', () => {
     for (const family of FAMILIES) {
       expect(cases.some((item: any) => item.family === family), `missing ${family}`).toBe(true)
     }
+    // C3: compiled-table records are operands, not replayable fixes.
+    expect(cases.some((item: any) => item.source === 'compiled-table')).toBe(false)
   }, 20_000)
 
   it('replays every case against its pre-fix lexicon with zero regressions', async () => {

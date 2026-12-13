@@ -189,6 +189,22 @@ export class FlightRecorder {
     }
   }
 
+  /**
+   * D2: share of synthesised requests split into 2+ utterance parts. Pure
+   * observer over recorded events — never changes phrasing thresholds.
+   */
+  multiPartRatio(): { ratio: number; multi: number; total: number } {
+    this.load()
+    let multi = 0
+    let total = 0
+    for (const event of this.events) {
+      if (event.k !== 'synth:done' || !event.d) continue
+      total += 1
+      if (Number(event.d.parts ?? 1) >= 2) multi += 1
+    }
+    return { ratio: total ? multi / total : 0, multi, total }
+  }
+
   formatReport(context: FlightRecorderContext = {}): string {
     this.load()
     const first = this.events[0]?.t ?? this.sessionStart

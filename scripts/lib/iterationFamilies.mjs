@@ -144,6 +144,9 @@ export async function loadHistory(root) {
   }
 
   for (const entry of jsonl(exceptionsText)) {
+    // C3: mechanism records are compilation operands for the boundary tables,
+    // not historical attribution cases — never replay them as fixes.
+    if (entry.source === 'compiled-table' || entry.mechanism) continue
     cases.push({
       id: `exception:${entry.word}`, family: 'boundary', kind: 'exception',
       word: entry.word,

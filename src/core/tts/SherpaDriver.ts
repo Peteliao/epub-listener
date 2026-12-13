@@ -103,6 +103,8 @@ interface WorkerResultMessage {
   synthMs: number
   frontend?: string
   tokenCount?: number
+  /** D2: number of independently synthesised utterance parts. */
+  parts?: number
   /** A2: sentence-level degradations (skipped bad row / unknown character). */
   degraded?: WorkerDegradation[]
 }
@@ -1807,6 +1809,8 @@ export class SherpaDriver {
       synthMs: message.synthMs,
       audioMs: Math.round(audioMs),
       hidden: isDocumentHidden(),
+      // D2: seekable multi-part ratio (see flightRecorder.multiPartRatio()).
+      parts: message.parts ?? 1,
     })
 
     // A2: the worker skips bad rows / unknown characters at sentence level so

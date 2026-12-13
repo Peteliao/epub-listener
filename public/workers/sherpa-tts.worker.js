@@ -1689,6 +1689,8 @@ async function synthesize(data) {
         synthMs: Math.round(performance.now() - startedAt),
         frontend,
         tokenCount,
+        // D2: number of independently synthesised parts for this request.
+        parts: rendered ? rendered.length : 1,
         ...(preflightDegraded.length > 0 ? { degraded: preflightDegraded } : {}),
       },
       [buffer],

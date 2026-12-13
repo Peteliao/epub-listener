@@ -83,3 +83,21 @@ describe('FlightRecorder', () => {
     expect(describeMediaError(null)).toEqual({ code: null, message: null })
   })
 })
+
+describe('FlightRecorder.multiPartRatio (D2)', () => {
+  it('computes the share of multi-part synthesis without changing thresholds', () => {
+    const recorder = new FlightRecorder(null)
+    recorder.clear()
+    recorder.record('synth:done', { parts: 1 })
+    recorder.record('synth:done', { parts: 3 })
+    recorder.record('synth:done', { parts: 1 })
+    recorder.record('synth:done', { parts: 2 })
+    expect(recorder.multiPartRatio()).toEqual({ ratio: 0.5, multi: 2, total: 4 })
+  })
+
+  it('returns zero when there is no synthesis event', () => {
+    const recorder = new FlightRecorder(null)
+    recorder.clear()
+    expect(recorder.multiPartRatio()).toEqual({ ratio: 0, multi: 0, total: 0 })
+  })
+})

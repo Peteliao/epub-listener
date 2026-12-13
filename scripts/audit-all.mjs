@@ -209,9 +209,10 @@ async function main() {
     {
       name: '整句包络（advisory）',
       // The 立刻 lesson: syllable ablation can look normal while the second
-      // syllable is only a 30ms burst. This optional gate measures the full
-      // sentence envelope and lets the metric guide future OOV candidates.
-      args: ['scripts/audit-envelope.mjs', '--case=om-0007', '--strict'],
+      // syllable is only a 30ms burst. C1: single-render envelope is advisory
+      // ONLY (no --strict) — a weak-second finding is a listening candidate,
+      // not a CI failure. The R=5 distribution runs nightly via --multi=5.
+      args: ['scripts/audit-envelope.mjs', '--case=om-0007'],
       required: false,
     },
     {
