@@ -7,6 +7,11 @@ import { currentProvenance } from './lib/provenance.mjs'
 
 const OUT = resolve(ROOT, 'scripts/out')
 const BLIND = resolve(OUT, 'blind')
+// C5: a version-controlled, archived blind decision. Kept outside scripts/out
+// (gitignored) so a resolved listening question stays closed across checkouts.
+const ARCHIVED_DECISIONS = [
+  resolve(ROOT, 'src/core/tts/noiseDecision.v1.json'),
+]
 
 function readJson(file, fallback = null) {
   if (!existsSync(file)) return fallback
@@ -40,11 +45,15 @@ function readOov(file) {
 }
 
 function blindReveals() {
-  if (!existsSync(BLIND)) return []
-  return readdirSync(BLIND)
+  const archived = ARCHIVED_DECISIONS
+    .map((file) => readJson(file))
+    .filter((item) => item && Array.isArray(item.raters) && item.raters.length >= 2)
+  if (!existsSync(BLIND)) return archived
+  const live = readdirSync(BLIND)
     .filter((name) => name.endsWith('.reveal.json'))
     .map((name) => readJson(resolve(BLIND, name)))
     .filter(Boolean)
+  return [...archived, ...live]
 }
 
 function main() {

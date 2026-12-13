@@ -96,3 +96,30 @@ describe('2026-11-23 第十一轮：长句语义停顿', () => {
     expect(planSpeechPhrasing(planned)).toBe(planned)
   })
 })
+
+describe('D2 阈值收紧（听测定案：16/8 通用 · 12/6 指示代词）', () => {
+  const SPLIT = '\u2063'
+  const hasSplit = (text: string) => Array.from(text).some((ch) => ch === SPLIT)
+
+  it('通用「了/过/着 + 4字以上短语」在 16 字以下不再插入微气口', () => {
+    // 15 汉字：< GENERIC_MIN_CHARS(16)，旧规则（12）会拆，新规则不拆。
+    expect(hasSplit(planSpeechPhrasing('调查仔细查过了旧档案之后才明白。'))).toBe(false)
+  })
+
+  it('通用分支达到 16/8 仍插入一次微气口', () => {
+    // 17 汉字，before>=8，after>=4。
+    const planned = planSpeechPhrasing('调查人员仔细查过了旧档案之后才明白。')
+    expect(hasSplit(planned)).toBe(true)
+    expect(planSpeechPhrasing(planned)).toBe(planned) // 幂等
+  })
+
+  it('了/过/着 + 单字指示代词(此/之/其/该) 维持 12/6 门槛', () => {
+    // 14 字 / 7 字前缀：旧门槛 12/6 继续触发（FullChainIntegration 依赖此句）。
+    const planned = planSpeechPhrasing('可惜汤川看穿了此偷梁换柱之法，石神因而向警方自首。')
+    expect(planned).toBe(
+      `可惜汤川看穿了${SPLIT}此偷梁换柱之法，石神因而向警方自首。`,
+    )
+    // 之/其 同样走 12/6 保留分支。
+    expect(hasSplit(planSpeechPhrasing('调查人员仔细查过了其档案之后才明白真相。'))).toBe(true)
+  })
+})

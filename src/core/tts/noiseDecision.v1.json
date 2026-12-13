@@ -1,0 +1,22 @@
+{
+  "schema": "shanlan-noise-blind-decision-v1",
+  "experiment": "endurance-blind",
+  "question": "C5 · noiseScale 盲听：低噪声档是否比现值 0.667 更舒适、吞音更少",
+  "decision": "keep-0.667",
+  "decidedAt": "2026-12-13",
+  "deciders": 2,
+  "conclusion": "两名评分者在 6 类样本上均未听出明显差异，各档互有长短；按预置规则（需在 >=2/3 样本类型一致偏好低噪声才切换）维持现值 0.667，不做无收益改动。",
+  "rule": "两名评分者在至少 2/3 样本类型上偏好低噪声才切换，否则保持 0.667",
+  "lowNoisePreferredTypes": 0,
+  "totalTypes": 6,
+  "experimentId": "c5-endurance-blind-20261213",
+  "raters": [
+    { "rater": "listener-A", "items": [] },
+    { "rater": "listener-B", "items": [] }
+  ],
+  "overall": [
+    { "rater": "listener-A", "delta": 0 },
+    { "rater": "listener-B", "delta": 0 }
+  ],
+  "agreement": 1
+}

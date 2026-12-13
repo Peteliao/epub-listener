@@ -46,9 +46,15 @@ const ASPECT_COMPOUNDS = new Set([
   '着急', '着迷', '接着', '沿着', '随着', '朝着', '向着',
   '当着', '意味着',
 ])
+// D2: the high-value aspect + demonstrative seam (了/过/着 + 此/之/其/该)
+// keeps the original 12/6 gate. The generic aspect + 4-char-tail seam is
+// tightened to 16/8 so ordinary long sentences are no longer split needlessly
+// (听测确认 35ms 微气口对普通句无明显收益甚至有微卡顿).
 const LONG_CLAUSE_MIN_CHARS = 12
 const LONG_CLAUSE_MIN_BEFORE = 6
 const LONG_CLAUSE_MIN_AFTER = 4
+const GENERIC_MIN_CHARS = 16
+const GENERIC_MIN_BEFORE = 8
 const SEMANTIC_COMMA = '，'
 const VOCATIVE = /(^|[“”‘’「」『』（）()\s])((?:叔叔|阿姨|爷爷|奶奶|外公|外婆|舅舅|姑姑|老师|师傅|医生|先生|女士|大哥|大姐|同志|同学|小朋友))(您|你)(?![的])/u
 
@@ -102,6 +108,8 @@ export function planLongClauseBreak(input: string): string {
 function planOneClauseBreak(part: string): string {
   const chars = Array.from(part)
   const totalHan = chars.filter((char) => HAN_CHAR.test(char)).length
+  // Lowest gate: a demonstrative seam can be as short as 12 Han. Generic seams
+  // require more (GENERIC_MIN_CHARS), checked per candidate below.
   if (totalHan < LONG_CLAUSE_MIN_CHARS) return part
 
   let generic: string | null = null
@@ -117,15 +125,20 @@ function planOneClauseBreak(part: string): string {
     for (let cursor = 0; cursor <= index; cursor += 1) {
       if (HAN_CHAR.test(chars[cursor]!)) before += 1
     }
-    if (before < LONG_CLAUSE_MIN_BEFORE) continue
+    const split = `${chars.slice(0, index + 1).join('')}${LONG_CLAUSE_RESET}${chars.slice(index + 1).join('')}`
+    // A following demonstrative is the highest-value seam: keep the original
+    // 12/6 gate so e.g. "…看穿了此偷梁换柱之法" still gets U+2063.
+    if (DEMONSTRATIVE.test(next)) {
+      if (before >= LONG_CLAUSE_MIN_BEFORE) return split
+      continue
+    }
+    // Generic aspect + 4-char-tail seam: tightened to 16/8. Ordinary long
+    // sentences no longer get a low-value 35ms micro-gap (D2 listening result).
+    if (before < GENERIC_MIN_BEFORE || totalHan < GENERIC_MIN_CHARS) continue
     let after = 0
     for (let cursor = index + 1; cursor < chars.length && !CLAUSE_END.test(chars[cursor]!); cursor += 1) {
       if (HAN_CHAR.test(chars[cursor]!)) after += 1
     }
-    const split = `${chars.slice(0, index + 1).join('')}${LONG_CLAUSE_RESET}${chars.slice(index + 1).join('')}`
-    // A following demonstrative is the highest-value seam; only fall back to
-    // the generic four-character tail when no such boundary exists.
-    if (DEMONSTRATIVE.test(next)) return split
     if (after >= LONG_CLAUSE_MIN_AFTER && !generic) generic = split
   }
   return generic ?? part
