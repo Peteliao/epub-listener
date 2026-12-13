@@ -254,11 +254,18 @@ describe('A3 expandAllNumbers (opt-in)', () => {
     expect(normalizeSpeechText('邮编266100', opts)).toBe('邮编二六六一零零')
   })
 
-  it('keeps already-verified date / phone / decimal rules intact when enabled', () => {
+  it('keeps already-verified date / phone rules intact when enabled', () => {
     const opts = { expandAllNumbers: true }
     expect(normalizeSpeechText('会议定在2026年11月23日下午3:30开始。', opts)).toBe(
       normalizeSpeechText('会议定在2026年11月23日下午3:30开始。'),
     )
-    expect(normalizeSpeechText('圆周率是3.14', opts)).toBe('圆周率是3.14')
+  })
+
+  it('voices the 点 in a plain decimal — the . token is silent in Matcha (A3 fix)', () => {
+    const opts = { expandAllNumbers: true }
+    expect(normalizeSpeechText('价格是3.14元。', opts)).toBe('价格是三点一四元。')
+    expect(normalizeSpeechText('圆周率是3.14', opts)).toBe('圆周率是三点一四')
+    // Percent decimals were already verified and must stay intact.
+    expect(normalizeSpeechText('百分之12.5', opts)).toBe('百分之十二点五')
   })
 })

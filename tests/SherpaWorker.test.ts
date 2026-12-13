@@ -1131,4 +1131,12 @@ describe('B1 noun 地 vs adverbial 地 (real lexicon)', () => {
       expect(read(text), text).not.toContain('di4')
     }
   })
+
+  it('keeps adverbial 地 as de across a U+200B protection boundary', () => {
+    // The curated `地点 " di4 dian3` row makes preparePronunciationText insert
+    // U+200B before 地点. The adverbial stem check must skip that lexicon
+    // boundary so 坚定地 still reads `de`, not `di4`.
+    expect(read('坚定\u200b地点头')).toContain('de')
+    expect(read('坚定\u200b地点头')).not.toContain('di4')
+  })
 })

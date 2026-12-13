@@ -523,11 +523,20 @@ function normalizeNumbers(input: string): string {
  * the caller enables it per Matcha voice after listening approval, and the
  * native comparison mode keeps the original path.
  *
- * Only the residue left by normalizeNumbers/normalizeDates is rewritten —
- * dates, phones, times and decimals already have their own verified rules.
+ * Only the residue left by normalizeNumbers/normalizeDates is rewritten. Plain
+ * decimals are included: the '.' token is a silent punctuation token in the
+ * Matcha inventory, so leaving "3.14" as digits drops the 点 entirely.
  */
 function expandRemainingNumbers(input: string): string {
   let text = input
+  // Plain decimal 3.14 → 三点一四. Percent decimals are already expanded by
+  // normalizePercentDecimals (百分之十二点五), so they contain no ASCII point.
+  // Digit-by-digit fraction matches groupedNumberToChinese's verified reading.
+  text = text.replace(
+    /(?<![\d.])(\d+)\.(\d+)(?!\.[\d])/g,
+    (_m, integer: string, fraction: string) =>
+      `${withLiang(integerToChinese(integer.replace(/^0+(?=\d)/, '')))}点${chineseDigits(fraction)}`,
+  )
   // Bare year (1973年 / 第3章 is handled below): voice digit by digit.
   text = text.replace(/(?<!\d)(\d{4})年/g, (_m, year: string) => `${chineseDigits(year)}年`)
   // Residual digit runs (postcode / ISBN / 编号 residue, 6+ digits): by digit.

@@ -86,9 +86,26 @@ const DE_NOUN_PHRASE_BLOCKLIST = new Set([
 ])
 
 function isAdverbialStemBefore(chars, index) {
-  const one = chars[index - 1] ?? ''
-  if (one && one === chars[index - 2]) return true
-  if (DE_ADVERBIAL_STEMS.has(one) || DE_ADVERBIAL_STEMS.has((chars[index - 2] ?? '') + one)) return true
+  // Skip U+200B: it is a lexicon boundary, not a semantic one, so 坚定\u200b地点头
+  // still sees 坚定 as the adverbial stem. Keep in sync with the worker.
+  let end = index
+  let one = ''
+  while (end > 0) {
+    one = chars[end - 1] ?? ''
+    if (one === WORD_JOINER) { end -= 1; continue }
+    break
+  }
+  if (!one) return false
+  let cursor = end - 1
+  let twoBefore = ''
+  while (cursor > 0) {
+    const ch = chars[cursor - 1] ?? ''
+    if (ch === WORD_JOINER) { cursor -= 1; continue }
+    twoBefore = ch
+    break
+  }
+  if (one === twoBefore && one) return true
+  if (DE_ADVERBIAL_STEMS.has(one) || DE_ADVERBIAL_STEMS.has(twoBefore + one)) return true
   return false
 }
 

@@ -1063,10 +1063,28 @@ const DE_NOUN_PHRASE_BLOCKLIST = new Set([
 ])
 
 function isAdverbialStemBefore(chars, index) {
-  const one = chars[index - 1] ?? ''
-  const two = (chars[index - 2] ?? '') + one
+  // U+200B is a lexicon boundary inserted by the protection guard (e.g. the
+  // curated `地点` row), not a semantic one. Skip it so "坚定\u200b地点头" still
+  // sees 坚定 as the adverbial stem and keeps 地 as `de`.
+  let end = index
+  let one = ''
+  while (end > 0) {
+    one = chars[end - 1] ?? ''
+    if (one === WORD_JOINER) { end -= 1; continue }
+    break
+  }
+  if (!one) return false
+  let cursor = end - 1
+  let twoBefore = ''
+  while (cursor > 0) {
+    const ch = chars[cursor - 1] ?? ''
+    if (ch === WORD_JOINER) { cursor -= 1; continue }
+    twoBefore = ch
+    break
+  }
+  const two = twoBefore + one
   // Reduplicated adverb (悄悄/慢慢/轻轻/渐渐地 …).
-  if (one && one === chars[index - 2]) return true
+  if (one === twoBefore && one) return true
   // Curated single- and multi-character adverbial stems.
   if (DE_ADVERBIAL_STEMS.has(one) || DE_ADVERBIAL_STEMS.has(two)) return true
   return false
