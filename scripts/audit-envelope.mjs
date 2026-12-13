@@ -6,13 +6,14 @@
  * so use it to rank candidates and to compare before/after, not as a hard gate.
  *
  * Usage:
- *   node scripts/audit-envelope.mjs
+ *   node scripts/audit-envelope.mjs                    # single advisory case
  *   node scripts/audit-envelope.mjs --case=om-0007
  *   node scripts/audit-envelope.mjs --strict
+ *   node scripts/audit-envelope.mjs --multi=5          # C1 nightly: all cases × R renders
+ *     -> scripts/out/envelope-multirender.{json,md}  (P ranking, no CI impact)
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { pinyin } from 'pinyin-pro'
 import { ROOT, loadMatchaAssets } from './lib/reading.mjs'
 import { createMatchaSynth } from './lib/matchaSynth.mjs'
 import {
@@ -33,13 +34,25 @@ const OUT = resolve(ROOT, 'scripts/out/envelope-report.json')
 const SUMMARY = resolve(ROOT, 'scripts/out/envelope-report.md')
 
 function parseArgs(argv) {
-  const options = { caseId: 'om-0007', strict: false, minHz: 70, maxHz: 400 }
+  const options = {
+    caseId: 'om-0007', strict: false, minHz: 70, maxHz: 400,
+    // C1: manual/nightly multi-render envelope mode. Off by default so the
+    // daily audit:all envelope smoke stays fast.
+    all: false, multi: 0,
+  }
   for (const arg of argv) {
     if (arg === '--strict') options.strict = true
+    else if (arg === '--all') options.all = true
     else if (arg.startsWith('--case=')) options.caseId = arg.slice(7)
     else if (arg.startsWith('--min-hz=')) options.minHz = Number(arg.slice(8)) || 70
     else if (arg.startsWith('--max-hz=')) options.maxHz = Number(arg.slice(8)) || 400
+    else if (arg.startsWith('--multi=')) {
+      const value = Number(arg.slice(8))
+      if (!Number.isInteger(value) || value < 1) throw new Error('--multi 必须是正整数')
+      options.multi = value
+    }
   }
+  if (options.multi > 0) options.all = true
   return options
 }
 
@@ -53,16 +66,6 @@ function readCases() {
 
 function pct(value) {
   return `${Math.round(value)}ms`
-}
-
-/** Stop initials have a near-silent closure; their audible burst is shorter. */
-function stopSecond(word) {
-  try {
-    const phones = pinyin(word, { toneType: 'num', v: true, type: 'array' })
-    return /^(b|p|d|t|g|k)/.test(String(phones[1] ?? '').toLowerCase())
-  } catch {
-    return false
-  }
 }
 
 /** Render the sentence the way the worker would and locate `word` in time. */
@@ -147,7 +150,10 @@ function renderAligned(synth, sentence, word, assets, lists) {
 }
 
 async function main(options) {
-  const cases = readCases().filter((item) => item.id === options.caseId)
+  const allCases = readCases()
+  const cases = options.all
+    ? allCases
+    : allCases.filter((item) => item.id === options.caseId)
   if (!cases.length) {
     throw new Error(`找不到案例 ${options.caseId}`)
   }
@@ -164,51 +170,123 @@ async function main(options) {
   writeFileSync(lexiconPath, runtime.patchedText, 'utf8')
 
   const results = []
+  // C1 multi-render distribution: each (case, sentence) is rendered R times;
+  // P = share of renders where the target syllable is weak/merged/missing.
+  const distribution = []
+  const renders = options.multi > 0 ? options.multi : 1
   const synth = await createMatchaSynth({ quiet: true, lexiconPath })
   try {
     for (const item of cases) {
       for (const sentence of item.sentences ?? []) {
         if (!sentence.includes(item.word)) continue
-        const rendered = renderAligned(synth, sentence, item.word, assets, lists)
-        const envelope = analyzeEnvelope(rendered.samples, rendered.sampleRate)
-        const target = evaluateTarget(envelope, rendered.prefixEndMs, {
-          minSecondMs: stopSecond(item.word) ? 20 : 60,
-        })
-        const f0 = analyzeF0(rendered.samples, rendered.sampleRate, {
-          minHz: options.minHz,
-          maxHz: options.maxHz,
-        })
-        const targetF0 = target.first && target.second
-          ? analyzeTargetF0(f0, target.first.startMs, target.second.endMs)
-          : analyzeTargetF0(f0, rendered.prefixEndMs, rendered.prefixEndMs + 200)
-        const decision = decisionFor(target.verdict, rendered.alignment)
-        results.push({
-          caseId: item.id,
-          word: item.word,
-          sentence,
-          prefixEndMs: rendered.prefixEndMs,
-          alignment: rendered.alignment,
-          first: target.first,
-          second: target.second,
-          gapMs: target.gapMs,
-          verdict: target.verdict,
-          severity: severityFor(target),
-          decision,
-          runs: envelope.runs,
-          f0: {
-            voicedRatio: f0.voicedRatio,
-            jumpRatio: f0.jumpRatio,
-            maxJump: f0.maxJump,
-            octaveJumps: f0.octaveJumps,
-            finalSlopeHzPerSec: f0.finalSlopeHzPerSec,
-            meanF0: f0.meanF0,
-          },
-          targetF0,
-        })
+        let weakCount = 0
+        const secondMs = []
+        const peakRatios = []
+        const verdicts = []
+        for (let render = 0; render < renders; render += 1) {
+          const rendered = renderAligned(synth, sentence, item.word, assets, lists)
+          const envelope = analyzeEnvelope(rendered.samples, rendered.sampleRate)
+          // C1: a stop-initial burst shorter than 60ms is STILL weak-second —
+          // the old 20ms carve-out is what let 30–50ms bursts pass as ok.
+          const target = evaluateTarget(envelope, rendered.prefixEndMs, {
+            minSecondMs: 60,
+          })
+          const isWeak = target.verdict !== 'ok'
+          if (isWeak) weakCount += 1
+          verdicts.push(target.verdict)
+          if (target.second) secondMs.push(Math.round(target.second.ms))
+          if (target.first && target.second && target.first.peak > 0) {
+            peakRatios.push(Math.round((target.second.peak / target.first.peak) * 100) / 100)
+          }
+          // Only the first render produces the detailed advisory row.
+          if (render > 0) continue
+          const f0 = analyzeF0(rendered.samples, rendered.sampleRate, {
+            minHz: options.minHz,
+            maxHz: options.maxHz,
+          })
+          const targetF0 = target.first && target.second
+            ? analyzeTargetF0(f0, target.first.startMs, target.second.endMs)
+            : analyzeTargetF0(f0, rendered.prefixEndMs, rendered.prefixEndMs + 200)
+          const decision = decisionFor(target.verdict, rendered.alignment)
+          results.push({
+            caseId: item.id,
+            word: item.word,
+            sentence,
+            prefixEndMs: rendered.prefixEndMs,
+            alignment: rendered.alignment,
+            first: target.first,
+            second: target.second,
+            gapMs: target.gapMs,
+            verdict: target.verdict,
+            severity: severityFor(target),
+            decision,
+            runs: envelope.runs,
+            f0: {
+              voicedRatio: f0.voicedRatio,
+              jumpRatio: f0.jumpRatio,
+              maxJump: f0.maxJump,
+              octaveJumps: f0.octaveJumps,
+              finalSlopeHzPerSec: f0.finalSlopeHzPerSec,
+              meanF0: f0.meanF0,
+            },
+            targetF0,
+          })
+        }
+        if (options.multi > 0) {
+          distribution.push({
+            caseId: item.id,
+            word: item.word,
+            sentence,
+            renders,
+            weakCount,
+            ratio: Math.round((weakCount / renders) * 1000) / 1000,
+            verdicts,
+            secondMs,
+            peakRatios,
+          })
+        }
       }
     }
   } finally {
     synth.free()
+  }
+
+  // C1: nightly multi-render distribution + listening priority table.
+  if (options.multi > 0) {
+    const ranked = [...distribution].sort((a, b) => b.ratio - a.ratio)
+    const multiJson = resolve(dirname(OUT), 'envelope-multirender.json')
+    const multiMd = resolve(dirname(OUT), 'envelope-multirender.md')
+    writeFileSync(multiJson, `${JSON.stringify({
+      provenance: currentProvenance(),
+      renders,
+      thresholdMs: 60,
+      thresholdPeakRatio: 0.25,
+      rows: ranked,
+    }, null, 2)}\n`, 'utf8')
+    const avg = (xs) => xs.length
+      ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10
+      : null
+    const lines = [
+      '# 山岚多渲染包络分布表（C1 · advisory）',
+      '',
+      `- 每个案例/句子渲染 R=${renders} 次；第二音节 <60ms 或峰值比 <25% 或缺失记为弱。`,
+      '- P = 弱渲染数 / R。按 P 降序即复听优先级；P>0.2 先听。',
+      '- 波形是随机的：本表量的是「被融合的频率」，不是单次时长代理。',
+      '',
+      '| 排序 | 案例 | 词 | P | 弱/R | 第二音节均值(ms) | 峰值比均值 | 句子 |',
+      '| ---: | --- | --- | ---: | --- | ---: | ---: | --- |',
+    ]
+    ranked.forEach((row, index) => {
+      lines.push(`| ${index + 1} | ${row.caseId} | ${row.word} | ${row.ratio.toFixed(3)} | ${row.weakCount}/${row.renders} | ${avg(row.secondMs) ?? '—'} | ${avg(row.peakRatios) ?? '—'} | ${row.sentence} |`)
+    })
+    writeFileSync(multiMd, `${lines.join('\n')}\n`, 'utf8')
+    console.log(`多渲染包络分布表：${ranked.length} 条 × ${renders} 次渲染`)
+    for (const row of ranked) {
+      console.log(`  ${row.caseId} ${row.word} P=${row.ratio.toFixed(3)} (${row.weakCount}/${row.renders})`)
+    }
+    console.log(`报告 ${multiJson}`)
+    console.log(`排序表 ${multiMd}`)
+    return
   }
   writeFileSync(OUT, `${JSON.stringify({
     provenance: currentProvenance(),

@@ -22,7 +22,7 @@ const CANDIDATES = resolve(ROOT, 'scripts/out/overlay-candidates.txt')
 
 // F1: only these two gates are deterministic enough to cache. Their result is
 // fully decided by lexicon + worker G2P + fixtures (see gateCache.mjs).
-const CACHED_GATE_NAMES = new Set(['反馈原句可听性回归', '词族逐词可听性'])
+const CACHED_GATE_NAMES = new Set(['时长预算门禁（原反馈原句可听性回归）', '词族逐词可听性'])
 
 function parseArgs(argv) {
   const options = { strict: false, out: RESULTS, only: null, noCache: false }
@@ -51,7 +51,7 @@ pronunciation-health.mjs 汇总。新鲜 checkout 也能运行（不依赖全书
   --out=路径  结果文件
 
 门禁：黄金集与快照 / 基础词典体检 / 覆盖表格式 / 规则编译 / P0 扫描召回 / 反馈闭环 /
-P3 自迭代召回 / 反馈原句可听性回归 / P2 声学案例结构 / Matcha 前端一致性 / 词族逐词可听性 / 整句包络（advisory）/
+P3 自迭代召回 / 时长预算门禁（原反馈原句可听性回归）/ P2 声学案例结构 / Matcha 前端一致性 / 词族逐词可听性 / 整句包络（advisory）/
 外部语料对照（advisory）/ OOV 召回抽样（advisory）/ 历史基线全量重放 / 影响面 diff（仅当有候选覆盖行）/
 声学冒烟 / 健康度。
 
@@ -154,7 +154,10 @@ async function main() {
       required: true,
     },
     {
-      name: '反馈原句可听性回归',
+      // C1: this gate measures real-WASM syllable DURATION only (a stable,
+      // reproducible proxy) — it is NOT an audibility verdict. See the new
+      // multi-render envelope gate for actual envelope evidence.
+      name: '时长预算门禁（原反馈原句可听性回归）',
       // The gate that was missing when 占便宜 passed every check three times:
       // rebuild the FULL feedback sentence, then prove with real WASM that
       // every syllable is voiced and the recorded repair has not been reverted.

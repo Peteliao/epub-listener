@@ -49,12 +49,13 @@ describe('2026-11-23 第十一轮：整句包络分析', () => {
     expect(target.verdict).toBe('weak-second')
   })
 
-  it('塞音短爆破按音节类型使用更短的 burst 阈值', async () => {
+  it('塞音短爆破 <60ms 也必须标 weak-second（C1：不再放宽到 20ms）', async () => {
     const { analyzeEnvelope, evaluateTarget } = await loadEnvelope()
     const input = concat(quiet(100), tone(200), quiet(100), tone(30, 0.08))
     expect(evaluateTarget(analyzeEnvelope(input, RATE), 0).verdict).toBe('weak-second')
-    expect(evaluateTarget(analyzeEnvelope(input, RATE), 0, { minSecondMs: 20 }).verdict)
-      .toBe('ok')
+    // 30ms 的塞音爆破即使显式传 60ms 阈值也保持 weak-second（真实门禁口径）。
+    expect(evaluateTarget(analyzeEnvelope(input, RATE), 0, { minSecondMs: 60 }).verdict)
+      .toBe('weak-second')
   })
 
   it('两音节粘连、没有第二个 burst 时标为 merged', async () => {

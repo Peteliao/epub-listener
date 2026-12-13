@@ -282,11 +282,13 @@ async function verify(assets, options) {
 
 function renderVerify(report) {
   const lines = [
-    '# 山岚漏读可听性回归',
+    '# 山岚时长预算门禁（原「漏读可听性回归」）',
     '',
     `- 生成时间：${report.generatedAt}`,
     `- 案例 ${report.cases} 条 · 检查 ${report.passed}/${report.total} 通过`,
     '',
+    '> **口径说明（C1）**：本门禁只测真实 WASM 的音节**时长预算**（稳定、可复现的时长代理），',
+    '> 不是可听性判定。音节被声学融合时时长不变而波形会变，真正的包络证据见多渲染包络门禁。',
     '> 每条案例都从 `omissionCases.v1.jsonl` 读取**完整反馈原句**，现场用当前覆盖表重建',
     '> 运行时 token 序列；汉字与音素必须一一对应，禁止手工抄录截断的 token 序列。',
     `> 真实 WASM 测量每个音节的时长贡献，<${SWALLOW_MS}ms（被吞）或 >${NORMAL_MAX_MS}ms（吞并邻音）即失败。`,
