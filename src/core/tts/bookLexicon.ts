@@ -1,4 +1,5 @@
 import { OutputFormat, pinyin, segment } from 'pinyin-pro'
+import { addDiagnostics, diagnoseSentence, type BookDiagnostics } from './bookDiagnostics'
 import { normalizeOverlayText } from './pinyinTones'
 import type { ApprovedOverridesData } from './approvedOverrides.v1'
 import trainedNeutralsRaw from './trainedNeutrals.v1.txt?raw'
@@ -134,6 +135,8 @@ export interface BookLexiconStats {
   entries: number
   discarded: number
   truncated: number
+  /** F4: read-only pronunciation-checkup counters (no reading decisions changed). */
+  diagnostics?: BookDiagnostics
 }
 
 export interface BookLexiconResult {
@@ -500,6 +503,8 @@ export function generateBookLexicon(input: BookLexiconInput): BookLexiconResult 
     entries: 0,
     discarded: 0,
     truncated: 0,
+    // F4: computed in the same single pass, no extra synthesis.
+    diagnostics: { rareHan: 0, nativeFallback: 0, standaloneDe: 0, weakNeutral: 0, polyphoneConflicts: 0 },
   }
 
   function isPolyphonic(char: string): boolean {
@@ -620,6 +625,11 @@ export function generateBookLexicon(input: BookLexiconInput): BookLexiconResult 
         for (let index = token.start; index < token.end; index += 1) {
           knownWord[index] = true
         }
+      }
+
+      // F4: read-only checkup in the same pass — never affects the overlay.
+      if (stats.diagnostics) {
+        addDiagnostics(stats.diagnostics, diagnoseSentence(sentence, effective, knownWord))
       }
 
       let hasSandhiPair = false

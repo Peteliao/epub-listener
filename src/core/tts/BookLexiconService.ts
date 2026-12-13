@@ -4,6 +4,7 @@ import {
   BOOK_LEXICON_VERSION,
   type BookLexiconResponse,
 } from './bookLexicon'
+import type { BookDiagnostics } from './bookDiagnostics'
 import curatedOverlay from './polyphones.v1.txt?raw'
 import { mergeOverlaySources } from './pinyinTones'
 import { mergeRubyOverlays } from '@/core/reader/rubyAnnotations'
@@ -26,6 +27,8 @@ export interface BookLexiconStatus {
   entries: number
   message: string | null
   truncated?: number
+  /** F4: read-only book pronunciation checkup counters. */
+  diagnostics?: BookDiagnostics
 }
 
 export interface BookLexiconReportInfo {
@@ -91,6 +94,8 @@ export class BookLexiconService {
   private readonly ai: AiModelManager
   private readonly bookId: string
   private readonly listeners = new Set<(status: BookLexiconStatus) => void>()
+  /** F4: last computed checkup counters; stable across cache hits for a book. */
+  private diagnostics: BookDiagnostics | undefined
   private status: BookLexiconStatus = {
     phase: 'idle',
     entries: 0,
@@ -265,6 +270,7 @@ export class BookLexiconService {
           entries: countEntries(this.overlay),
           message: null,
           truncated: this.status.truncated ?? 0,
+          diagnostics: this.diagnostics,
         })
         return this.overlay
       }
@@ -280,6 +286,7 @@ export class BookLexiconService {
         const generated = await this.generate(assets, chunks, controller)
         scanned = generated.overlay
         truncated = generated.truncated
+        this.diagnostics = generated.diagnostics
       }
       if (this.disposed) return this.overlay
       // Static MIT phrase readings sit below the whole-book scan; the cache
@@ -291,6 +298,7 @@ export class BookLexiconService {
         entries: countEntries(this.overlay),
         message: null,
         truncated,
+        diagnostics: this.diagnostics,
       })
       if (!cached && scanned) {
         const record: StoredBookLexicon = {
@@ -347,8 +355,8 @@ export class BookLexiconService {
     assets: AiLexiconAssets,
     chunks: string[],
     controller: AbortController,
-  ): Promise<{ overlay: string; truncated: number }> {
-    return new Promise<{ overlay: string; truncated: number }>((resolve, reject) => {
+  ): Promise<{ overlay: string; truncated: number; diagnostics?: BookDiagnostics }> {
+    return new Promise<{ overlay: string; truncated: number; diagnostics?: BookDiagnostics }>((resolve, reject) => {
       let settled = false
       let worker: Worker
       try {
@@ -379,6 +387,7 @@ export class BookLexiconService {
           finish(() => resolve({
             overlay: data.overlay,
             truncated: data.stats?.truncated ?? 0,
+            diagnostics: data.stats?.diagnostics,
           }))
           return
         }

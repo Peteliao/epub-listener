@@ -345,6 +345,34 @@ const bookLexiconNote = computed(() => {
   return ''
 })
 
+// F4: read-only book pronunciation checkup summary.
+const bookCheckup = computed(() => props.bookLexicon?.diagnostics ?? null)
+const bookCheckupNote = computed(() => {
+  const d = bookCheckup.value
+  if (!d) return ''
+  return `生僻字 ${d.rareHan} · 原生读法 ${d.nativeFallback} · 落单地 ${d.standaloneDe} · 语气词 ${d.weakNeutral} · 多音冲突 ${d.polyphoneConflicts}`
+})
+
+function exportBookCheckup(): void {
+  const d = bookCheckup.value
+  if (!d) return
+  const rows = [
+    '# 本书读音体检（山岚 v0.5.0）：只读统计，供人工反馈复核',
+    JSON.stringify({ schema: 'shanlan-book-checkup-v1', ...d }),
+  ].join('\n')
+  try {
+    const url = URL.createObjectURL(new Blob([rows], { type: 'application/jsonl' }))
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = 'shanlan-book-checkup.jsonl'
+    anchor.click()
+    URL.revokeObjectURL(url)
+    emit('notice', '本书读音体检已导出。')
+  } catch {
+    emit('notice', '导出失败，请重试。')
+  }
+}
+
 watch(
   () => props.open,
   (open) => {
@@ -1013,6 +1041,12 @@ function removeEnglishPack(): void {
           "
           @revert="revert('autoBookPolyphones')"
         />
+        <p v-if="bookCheckupNote" class="head__sub" style="margin: 8px 0 0">
+          本书读音体检：{{ bookCheckupNote }}
+          <button type="button" class="revert" style="margin-left: 8px" @click="exportBookCheckup">
+            导出反馈
+          </button>
+        </p>
       </section>
     </div>
 
