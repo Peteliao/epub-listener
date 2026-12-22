@@ -211,6 +211,10 @@
 {"id":"tg-g-wf-steal-03","family":"人工黄金","word":"","text":"他想以便宜的价格买下这批货。","readings":[["便",1,"pian2"]]}
 {"id":"tg-g-wf-steal-04","family":"人工黄金","word":"","text":"他总想得便宜，结果吃了大亏。","readings":[["便",1,"pian2"]]}
 {"id":"tg-g-wf-steal-05","family":"人工黄金","word":"","text":"趁便宜的时候多买一些。","readings":[["便",1,"pian2"]]}
+{"id":"tg-g-wf-0012","family":"人工黄金","word":"便宜","text":"这批货很便宜，买的人倒是不少。","readings":[["便",1,"pian2"],["宜",1,"yi"]]}
+{"id":"tg-g-wf-0013","family":"人工黄金","word":"便宜","text":"他嫌贵，想蹭便宜买下整批货。","readings":[["便",1,"pian2"],["宜",1,"yi"]]}
+{"id":"tg-g-wf-0014","family":"人工黄金","word":"方便便宜","text":"就算方便便宜，我也不会买。","readings":[["便",1,"bian4"],["便",2,"pian2"],["宜",1,"yi"]]}
+{"id":"tg-g-wf-0015","family":"人工黄金","word":"囤着","text":"那年冬天特别冷，粮价又贵，奸商囤着粮食不放，百姓买不起，只好硬扛着，撑到开春才缓过来。","readings":[["囤",1,"tun2"]]}
 {"id":"tg-g-wf-steal-ex1","family":"人工黄金","word":"","text":"这地方干净方便宜人。","readings":[["便",1,"bian4"]]}
 {"id":"tg-g-wf-steal-ex2","family":"人工黄金","word":"","text":"便宜行事，方不失机。","readings":[["便",1,"bian4"]]}
 {"id":"tg-g-wf-jing-01","family":"人工黄金","word":"","text":"饱经风霜的张学良曾经用他一生的经历对日本的年轻人说：不要相信暴力。","readings":[["经",1,"jing1"],["经",2,"jing1"],["经",3,"jing1"]]}

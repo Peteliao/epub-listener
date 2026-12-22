@@ -9,7 +9,7 @@
 // Chinese context is detected from Han characters or CJK typography, so a
 // numeric-only line such as “12%。” is expanded while “50% off” is left alone.
 const CJK_CONTEXT =
-  /[\p{Script=Han}\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\uffe5]/u
+  /[\p{Script=Han}\u3000-\u303f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\uffe5℃℉°㎡㎥‰‱]/u
 // Matcha turns a gap between Han characters into an extra syllable ("序 言"
 // comes out like "序托言"). The same happens after a digit ("200 年" gains an
 // extra syllable between 0 and 年), so both kinds of gap are dropped. The
@@ -150,6 +150,9 @@ function expandSymbols(input: string): string {
     .replace(/([-−])\s*(\d[\d.,]*)\s*‰/g, '负千分之$2')
     .replace(/(\d[\d.,]*)\s*‰/g, '千分之$1')
     .replace(/‰/g, '千分之')
+    .replace(/([-−])\s*(\d[\d.,]*)\s*‱/g, '负万分之$2')
+    .replace(/(\d[\d.,]*)\s*‱/g, '万分之$1')
+    .replace(/‱/g, '万分之')
     .replace(/[¥￥]\s*(\d[\d.,]*)/g, '$1元')
     .replace(/(\d[\d.,]*)\s*[¥￥]/g, '$1元')
     .replace(/\$\s*(\d[\d.,]*)/g, '$1美元')
@@ -458,6 +461,12 @@ function normalizeNumberSigns(input: string): string {
   return input
     .replace(/(?<=\d)[ \t]*[-–—][ \t]*(?=\d)/g, '至')
     .replace(/(?<![\d.A-Za-z])[-−](?=\s*\d)/g, '负')
+    // Times (14:30) were already rewritten by normalizeTimes(); a remaining
+    // colon between digits is a ratio, which the worker would otherwise
+    // emit as a comma (3:2 -> 三，二).
+    // A 24-hour clock such as 24:00 keeps its colon; only non-zero minute
+    // values are treated as ratios here (ordinary HH:MM was rewritten above).
+    .replace(/(?<=\d)\s*[:∶]\s*(?!0{2}(?!\d))(?=\d)/g, '比')
 }
 
 // 6,500 → 六千五百, "200 年" → "200年", then 200 → 两百. Four-digit values
@@ -571,8 +580,14 @@ export function normalizeSpeechText(input: string, options: NormalizeSpeechOptio
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '')
     .replace(/\r\n?/g, '\n')
     .replace(/\n+/g, '\n')
+    // Keep the established "……" -> six period-token protocol; changing it
+    // would alter frozen Matcha frontend parity fixtures.
     .replace(/…+/g, '……')
     .replace(/\.{3,}/g, '……')
+    // Decorative *** / ### separators are not words; single ＃＆＠＊ are left
+    // untouched (they are dropped by the worker) instead of being voiced as
+    // 星号/井号.
+    .replace(/[＊*]{3,}|[＃#]{3,}/g, '')
     .replace(/[ \t\f\v]+/g, ' ')
     .replace(/ *\n */g, '\n')
     .trim()
@@ -587,6 +602,14 @@ export function normalizeSpeechText(input: string, options: NormalizeSpeechOptio
   }
   // The Chinese voice only knows ，。！？…, so a dash would be dropped without a
   // trace. It marks a pause in Chinese prose, so it becomes a comma.
-  if (cjk) text = text.replace(/[—–―‒]+/g, '，')
+  if (cjk) {
+    text = text.replace(/[—–―‒]+/g, '，')
+    // 间隔号 between Han characters marks a name/phrase boundary; “、” gives
+    // the worker a real comma token instead of silently dropping the dot.
+    text = text.replace(/(\p{Script=Han})·(\p{Script=Han})/gu, '$1、$2')
+    // The worker has no semicolon token; keep the pause in Chinese prose by
+    // mapping it to the existing comma token.
+    text = text.replace(/[;；]/g, '，')
+  }
   return text.replace(HAN_GAP, '$1').replace(PUNCT_GAP, '').trim()
 }

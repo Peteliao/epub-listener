@@ -44,6 +44,9 @@ import {
   EXCLUSIONS,
   STEAL_CASES,
   STEAL_EXCLUSIONS,
+  DOUBLE_BIAN_CASES,
+  PIANYI_EXCLUSION_WORDS,
+  PIANYI_YI_TONES,
   LONG_CASES,
   LONG_EXCLUSIONS,
   DI_CASES,
@@ -457,6 +460,7 @@ async function main() {
       `${result.word} -> ${result.phone}`)
   }
 
+
   // ---- 4c. Single-character 长 contexts (2026-11-11 eighth round) ---------
   attribution.longCases = []
   for (const item of LONG_CASES) {
@@ -547,6 +551,52 @@ async function main() {
     }
   }
 
+  // ---- 4f. 便宜族全表扫描（2026-12-21 第十一轮） ------------------------
+  // 运行时词典里任何同时含「便」和「宜」的词，要么是便宜族（便=pian2、宜=训练
+  // 过的轻声 yi），要么是真正的 X便+宜 语境（便宜从事/施行/行事，bian4）。
+  // 便宜货是唯一的逐词例外：第三音节 huo4 打断了连读，真实 WASM A/B 保留 yi2。
+  const pianyiRows = []
+  for (const [word, reading] of runtime.runtimeMap) {
+    const chars = Array.from(word)
+    if (!chars.includes('便') || !chars.includes('宜')) continue
+    const phones = phoneticPhones(reading)
+    if (phones.length !== chars.length) continue
+    const bian = phones[chars.indexOf('便')]
+    const yi = phones[chars.indexOf('宜')]
+    const exclusion = PIANYI_EXCLUSION_WORDS.includes(word)
+    // 第十三轮：宜的调值按语境分化，逐词查政策表；未登记的便宜族词算违规。
+    const expectedYi = PIANYI_YI_TONES[word] ?? null
+    pianyiRows.push({ word, bian, yi, exclusion, expectedYi })
+  }
+  const pianyiViolations = pianyiRows.filter((row) => row.exclusion
+    ? row.bian !== 'bian4'
+    : row.bian !== 'pian2' || row.yi !== row.expectedYi)
+  attribution.pianyiRows = pianyiRows
+  check(checks, '便宜族', '运行时词典里所有含「便宜」的词都读 便=pian2 / 宜按语境表（轻声或带调）',
+    pianyiViolations.length === 0,
+    pianyiViolations.length
+      ? pianyiViolations.map((row) => `${row.word}:${row.bian}/${row.yi}`).join('、')
+      : `${pianyiRows.length} 条全部合规`)
+  check(checks, '便宜族', '裸词「便宜」由人工表钉住（不随音色包词典换版漂移）',
+    assets.overlay.entries.get('便宜') === 'pian2 yi',
+    `人工表=${assets.overlay.entries.get('便宜') ?? '缺'} · 生效=${runtime.runtimeMap.get('便宜') ?? '缺'}`)
+
+  // ---- 4g. 双「便」语境（2026-12-21） ------------------------------------
+  // 即便便宜 = 即 + 便 + 便 + 宜：第一个「便」属于「即便」(bian4)，第二个才是
+  // pián。最长匹配本来就对，锁住它是为了防止将来「便宜族」规则误吞第一个便。
+  attribution.doubleBian = []
+  for (const item of DOUBLE_BIAN_CASES) {
+    const first = readingAt(item.phrase, '便', 1, runtime.runtimeMap)
+    const second = readingAt(item.phrase, '便', item.occurrence, runtime.runtimeMap)
+    attribution.doubleBian.push({
+      ...item,
+      firstWord: first.word, firstPhone: first.phone,
+      secondWord: second.word, secondPhone: second.phone,
+    })
+    check(checks, '双便', `${item.phrase}：第一个便=${item.firstPhone}（${item.stolen}），第二个便=${item.phone}（便宜）`,
+      first.phone === item.firstPhone && second.phone === item.phone && second.word === '便宜',
+      `${first.word} -> ${first.phone} · ${second.word} -> ${second.phone}`)
+  }
   attribution.hairFa = []
   for (const item of HAIR_FA_CASES) {
     const reading = runtime.runtimeMap.get(item.word)

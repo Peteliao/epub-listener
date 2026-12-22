@@ -19,9 +19,10 @@ describe('normalizeSpeechText', () => {
   })
 
   it('pins the known uncovered patterns (fix these together, not one by one)', () => {
-    // Ratios / 24-hour clock times are not rewritten.
+    // Ratios are voiced as 比, but a 24-hour clock such as 24:00 keeps its
+    // colon (the Matcha worker would otherwise emit a comma token).
     expect(normalizeSpeechText('比分 3:2，时间是 24:00')).toBe(
-      '比分3:2，时间是24:00',
+      '比分3比2，时间是24:00',
     )
     // Phone numbers with internal spaces and international prefixes.
     expect(normalizeSpeechText('电话 138 0013 8000')).toBe(

@@ -1,7 +1,15 @@
 export interface SpeechChunkLike {
   engine: 'ai' | 'system'
   lang: 'zh' | 'en'
+  text?: string
 }
+
+// Short Latin/alphanumeric fragments that are part of Chinese lexicalised
+// terms (X光 / B超 / A4纸 / 3D电影). Dropping them on an iOS lock screen
+// removes a syllable the listener still needs; speaking them with the system
+// English voice is awkward but far better than silence. Do not force them
+// into the Chinese G2P path with invented homophones.
+const LOCK_SCREEN_KEEP = new Set(['X', 'B', 'A4', '3D'])
 
 export interface EnglishSkipContext {
   /** User preference. */
@@ -21,6 +29,8 @@ export function shouldSkipEnglishChunk(
   chunk: SpeechChunkLike,
   context: EnglishSkipContext,
 ): boolean {
+  const text = chunk.text?.trim().toUpperCase()
+  if (text && LOCK_SCREEN_KEEP.has(text)) return false
   return (
     context.enabled &&
     context.aiMode &&

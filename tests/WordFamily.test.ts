@@ -149,18 +149,41 @@ describe('8 个词条的最终词典与排除项', () => {
       expect(phones[item.offset], item.word).toBe(item.phone)
       expect(phones, item.word).not.toContain('"')
       if (item.neutral) {
-        expect(phones[item.offset + 1], item.word)
-          .toBe(item.expectedNeutralPhone ?? 'yi')
+        // 第十三轮起「宜」的调值按语境分化（轻声 / 带调），以政策表为准。
+        const expected = item.expectedNeutralPhone ?? wf.PIANYI_YI_TONES[item.word] ?? 'yi'
+        expect(phones[item.offset + 1], item.word).toBe(expected)
       }
     }
   })
 
-  it('便宜货是 A/B 确认的轻声例外，其余便宜族不再有 yi2', async () => {
+  it('便宜族的「宜」按语境分化：仅便宜货带调，其余统一轻声', async () => {
     const { loadMatchaAssets } = await loadReading()
+    const wf = await loadWordFamily()
     const assets = await loadMatchaAssets()
+    // 2026-12-22 第十六轮收口：调值改 yi2 在多个语境是负优化，仅 便宜货 保留 yi2。
     expect(assets.overlay.entries.get('便宜货')).toBe('pian2 yi2 huo4')
+    // 「便宜的」试验行已撤回：不再由人工表整词覆盖。
+    expect(assets.overlay.entries.has('便宜的')).toBe(false)
+    // 轻声：三字便宜词与裸词。
     for (const word of ['小便宜', '捡便宜', '讨便宜', '贪便宜']) {
+      expect(assets.overlay.entries.get(word), word).toContain('yi')
       expect(assets.overlay.entries.get(word), word).not.toContain('yi2')
+    }
+    // 轻声 yi：裸词、句末形容词与虚词 + 裸词。
+    for (const word of [
+      '便宜', '占便宜', '大便宜', '不便宜', '就便宜', '以便宜', '得便宜', '趁便宜',
+    ]) {
+      expect(assets.overlay.entries.get(word), word).toContain('yi')
+      expect(assets.overlay.entries.get(word), word).not.toContain('yi2')
+    }
+    expect(assets.overlay.entries.get('便宜货')).toBe('pian2 yi2 huo4')
+    // 政策表必须覆盖运行时词典里出现的每一个便宜族词，否则门禁无从核对。
+    for (const [word, reading] of assets.effective) {
+      const chars = Array.from(word)
+      if (!chars.includes('便') || !chars.includes('宜')) continue
+      if (wf.PIANYI_EXCLUSION_WORDS.includes(word)) continue
+      expect(wf.PIANYI_YI_TONES[word], word).toBeTruthy()
+      expect(reading, word).toContain('yi')
     }
   })
 

@@ -113,7 +113,7 @@ export const MATCHA_FRONTEND_CASES = Object.freeze([
     input: '你好，世界！再见；然后……',
     expectedDecision: 'g2p',
     nativeTokens: [
-      'ni2', 'hao3', ',', 'shi4', 'jie4', '!', 'zai4', 'jian4',
+      'ni2', 'hao3', ',', 'shi4', 'jie4', '!', 'zai4', 'jian4', ',',
       'ran2', 'hou4', '.', '.', '.', '.', '.', '.',
     ],
   },

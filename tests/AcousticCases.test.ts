@@ -118,16 +118,61 @@ describe('P2 acoustic case planning', () => {
   it('locates family phones after a leading boundary token', async () => {
     const { helpers } = await setup()
     const assets = {
-      effective: new Map([['大目标', '" da4 mu4 biao1'], ['目', 'mu4'], ['标', 'biao1']]),
-      tokens: new Set(['"', 'da4', 'mu4', 'biao1', '.']),
+      effective: new Map([
+        ['大目标', '" da4 mu4 biao1'], ['目', 'mu4'], ['标', 'biao1'],
+        ['地点', '" di4 dian3'],
+      ]),
+      tokens: new Set(['"', 'da4', 'mu4', 'biao1', 'di4', 'dian3', '.']),
       neutrals: new Set(),
     }
+    // 不在豁免名单里的词：词首静音边界照旧保留，族音素落在边界之后。
     const target = helpers.locateFamilyTarget('大目标。', { word: '目标', start: 1, end: 3 }, {
       word: '目标', offset: 0, phone: 'mu4',
     }, assets)
     expect(target.ok).toBe(true)
     expect(target.start).toBe(2)
     expect(target.tokens.slice(target.start, target.start + target.count)).toEqual(['mu4', 'biao1'])
+    // 豁免名单里的词（地点）：请求开头不再注前导静音边界（否则首音节被模型压掉），
+    // 族音节直接落在第一个 token 上。
+    const exempt = helpers.locateFamilyTarget('地点。', { word: '地点', start: 0, end: 2 }, {
+      word: '地点', offset: 0, phone: 'di4',
+    }, assets)
+    expect(exempt.ok).toBe(true)
+    expect(exempt.start).toBe(0)
+  })
+
+  it('treats leading OOV punctuation as request start for the boundary exemption', async () => {
+    const { helpers } = await setup()
+    const assets = {
+      effective: new Map([
+        ['占便宜', '" zhan4 pian2 yi'], ['没', 'mei2'], ['够', 'gou4'],
+      ]),
+      tokens: new Set(['"', 'zhan4', 'pian2', 'yi', 'mei2', 'gou4', '.', ',']),
+      neutrals: new Set(),
+    }
+    // 句首中文引号 “ 不产生 token：占便宜仍是请求开头，前导 " 应被剥掉。
+    const quoted = helpers.locateFamilyTarget('“占便宜没够。', { word: '占便宜', start: 1, end: 4 }, {
+      word: '占便宜', offset: 1, phone: 'pian2',
+    }, assets)
+    expect(quoted.ok).toBe(true)
+    expect(quoted.tokens.slice(quoted.start, quoted.start + quoted.count)).toEqual(['zhan4', 'pian2', 'yi'])
+    expect(quoted.start).toBe(0)
+    // 句首 U+200B 屏障同样不产生 token：仍算请求开头。
+    const barrier = helpers.locateFamilyTarget('\u200b占便宜没够。', { word: '占便宜', start: 1, end: 4 }, {
+      word: '占便宜', offset: 1, phone: 'pian2',
+    }, assets)
+    expect(barrier.ok).toBe(true)
+    expect(barrier.tokens.slice(barrier.start, barrier.start + barrier.count)).toEqual(['zhan4', 'pian2', 'yi'])
+    expect(barrier.start).toBe(0)
+    // 前面已有逗号 token 时不再是请求开头：前导 " 保留。
+    const afterComma = helpers.locateFamilyTarget('，占便宜没够。', { word: '占便宜', start: 1, end: 4 }, {
+      word: '占便宜', offset: 1, phone: 'pian2',
+    }, assets)
+    expect(afterComma.ok).toBe(true)
+    expect(afterComma.tokens.slice(afterComma.start, afterComma.start + afterComma.count))
+      .toEqual(['zhan4', 'pian2', 'yi'])
+    expect(afterComma.tokens[0]).toBe(',')
+    expect(afterComma.tokens[1]).toBe('"')
   })
 
   it('locates family phones across adjacent lexicon ranges', async () => {

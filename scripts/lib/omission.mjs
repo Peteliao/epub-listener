@@ -11,7 +11,7 @@
 //      repaired word must be replayable against its pre-fix reading.
 //
 // Pure (no WASM, no writes) so the whole thing is unit-testable and fast.
-import { BOUNDARY_PHONE, phoneticPhones } from './reading.mjs'
+import { BOUNDARY_PHONE, dropLeadBoundaryAtStart, phoneticPhones, REQUEST_START_BOUNDARY_EXEMPT } from './reading.mjs'
 import { NON_PHONE, phoneIndices, sentenceTokens } from './fusionRisk.mjs'
 
 const HAN = /\p{Script=Han}/u
@@ -65,7 +65,10 @@ export function caseStream(sentence, word, assets) {
   const covering = ranges.find((range) =>
     range.startChar <= startChar && range.endChar >= startChar + target.length)
   if (!covering) return null
-  const rawTokens = String(assets.effective.get(covering.word) ?? '').split(/\s+/).filter(Boolean)
+  const rawTokens = dropLeadBoundaryAtStart(
+    String(assets.effective.get(covering.word) ?? '').split(/\s+/).filter(Boolean),
+    covering.start === 0 && REQUEST_START_BOUNDARY_EXEMPT.has(covering.word),
+  )
   const charTokenIndices = []
   rawTokens.forEach((token, index) => {
     if (token !== BOUNDARY_PHONE) charTokenIndices.push(covering.start + index)

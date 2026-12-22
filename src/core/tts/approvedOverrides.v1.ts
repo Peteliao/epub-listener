@@ -10,7 +10,7 @@ export interface ApprovedOverridesData {
   rejectedWords: readonly string[]
 }
 
-/** 106 characters / 112 verified bases / 1 rejected words. */
+/** 107 characters / 113 verified bases / 1 rejected words. */
 export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   charBases: Object.freeze({
   '薄': ['bo'],
@@ -43,6 +43,7 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
   '调': ['tiao'],
   '都': ['du'],
   '度': ['duo'],
+  '囤': ['tun'],
   '发': ['fa'],
   '繁': ['po'],
   '佛': ['fo'],
@@ -124,4 +125,4 @@ export const APPROVED_OVERRIDES: ApprovedOverridesData = Object.freeze({
 })
 
 /** Fingerprint of the exact entries above; part of the per-book cache key. */
-export const APPROVED_OVERRIDES_HASH = 'a1a751e2'
+export const APPROVED_OVERRIDES_HASH = '681e87fe'

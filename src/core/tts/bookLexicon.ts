@@ -1,11 +1,12 @@
 import { OutputFormat, pinyin, segment } from 'pinyin-pro'
 import { addDiagnostics, diagnoseSentence, type BookDiagnostics } from './bookDiagnostics'
+import { BOOK_CONTEXT_POLYPHONES } from './contextPolyphones'
 import { normalizeOverlayText } from './pinyinTones'
 import type { ApprovedOverridesData } from './approvedOverrides.v1'
 import trainedNeutralsRaw from './trainedNeutrals.v1.txt?raw'
 
 // Bump when the rules change so cached per-book overlays are regenerated.
-export const BOOK_LEXICON_VERSION = 8
+export const BOOK_LEXICON_VERSION = 9
 export const MAX_BOOK_OVERLAY_ENTRIES = 2000
 
 const HAN = /\p{Script=Han}/u
@@ -34,13 +35,24 @@ export const TRAINED_NEUTRAL_PHONES: ReadonlySet<string> = new Set(
 const DE_SINGLE_CHAR_STEMS = new Set([
   '猛', '啪', '忽', '倏', '霍', '蓦', '突', '怎', '恁',
 ])
-// Context-dependent characters: a captured overlay row for one of these is
-// more valuable at the 2000-entry cap than a repeated single-tone pair.
-const CONTEXT_POLYPHONES = new Set(Array.from('了着得地长重行乐处还发觉为好数调降盛'))
+// Context-dependent characters: shared with the worker via contextPolyphones.ts.
+// Ranking still uses dynamic isPolyphonic() below so low-frequency proper nouns
+// are never missed just because a char is absent from a fixed list.
+const HIGH_RISK_POLYPHONES = new Set(Array.from(
+  '薄差露应藏解仇干倒和间弹都参量蒙卷色吐与转宁单区看塞度鲜当传分血哄曲挑剥',
+))
 
-function containsPolyphone(word: string): boolean {
-  return Array.from(word).some((char) => CONTEXT_POLYPHONES.has(char))
-}
+// A modest surname/place heuristic: enough to protect rare but inevitable
+// name/plate readings at the 2000-entry cap without importing a full gazetteer.
+const COMMON_SURNAMES = new Set(Array.from(
+  '赵钱孙李周吴郑王冯陈褚卫蒋沈韩杨朱秦尤许何吕施张孔曹严华金魏陶姜戚谢邹喻柏窦章云苏潘葛奚范彭郎鲁韦昌马苗凤花方俞任袁柳鲍史唐费廉岑薛雷贺倪汤滕殷罗毕郝邬安常乐于时傅皮卞齐康伍余元卜顾孟平黄和穆萧尹姚邵湛汪祁毛禹狄米贝明臧计伏成戴谈宋茅庞熊纪舒屈项祝董梁杜阮蓝闵席季麻强贾路娄危江童颜郭梅盛林刁钟徐邱骆高夏蔡田樊胡凌霍虞万支柯管卢莫经房裘干解应宗丁宣邓郁单杭洪包诸左石崔吉龚程邢裴陆荣翁荀惠甄曲家封储靳段富巫乌焦巴牧山谷车侯全班仰秋仲伊宫宁仇栾甘厉戎祖武符刘景詹束龙叶幸司韶黎蓟薄印宿白怀蒲鄂索咸赖卓蔺屠蒙池乔阴胥能苍双闻莘党翟谭贡劳姬申扶堵冉宰郦雍桑桂濮牛寿通边扈燕冀浦尚农温别庄晏柴瞿阎充慕连茹习宦艾鱼容向古易慎戈廖庾终居衡步都耿满弘匡国文寇广东欧沃利蔚越隆师巩聂晁勾融冷辛简饶曾沙养鞠丰巢关相查红游权盖益桓公',
+))
+const NAME_TITLE_SUFFIXES = [
+  '先生', '女士', '老师', '教授', '医生', '大夫', '经理', '局长', '处长',
+  '队长', '师傅', '同志', '氏', '老',
+]
+const PLACE_SUFFIXES = new Set(Array.from('市县镇村省州府区乡路街巷山河江海湖岛国关城门朝代'))
+const ADVERBIAL_DE_QUOTA_RATIO = 0.3
 // 4-char stems starting with these read as fixed adverbial frames.
 const DE_PATTERN_STARTS = new Set(['一', '不', '无', '有', '大', '小', '自'])
 // After these characters 地 is far more likely to start a noun than to be a particle.
@@ -115,6 +127,12 @@ interface Candidate {
   word: string
   reading: string
   count: number
+  /** Ranking metadata: a low-frequency but inevitable polyphone name beats a repeated plain pair. */
+  polyphonic: boolean
+  changedBases: number
+  changedTones: number
+  properNoun: boolean
+  adverbialDe: boolean
 }
 
 export interface BookLexiconInput {
@@ -135,6 +153,10 @@ export interface BookLexiconStats {
   entries: number
   discarded: number
   truncated: number
+  /** Sample of words dropped by the 2000-entry cap (first 20), for audits. */
+  truncatedWords?: string[]
+  /** Dropped candidates by ranking tier. */
+  truncatedByCategory?: Record<string, number>
   /** F4: read-only pronunciation-checkup counters (no reading decisions changed). */
   diagnostics?: BookDiagnostics
 }
@@ -490,7 +512,6 @@ export function generateBookLexicon(input: BookLexiconInput): BookLexiconResult 
   const candidates = new Map<string, Candidate>()
   const discarded = new Set<string>()
   const discardedReadings = new Set<string>()
-  const adverbialDe = new Set<string>()
   const standaloneCache = new Map<string, Phone[]>()
   const polyphonicCache = new Map<string, boolean>()
   const sandhiPairs = new Map<string, Set<string>>()
@@ -503,6 +524,8 @@ export function generateBookLexicon(input: BookLexiconInput): BookLexiconResult 
     entries: 0,
     discarded: 0,
     truncated: 0,
+    truncatedWords: [],
+    truncatedByCategory: {},
     // F4: computed in the same single pass, no extra synthesis.
     diagnostics: { rareHan: 0, nativeFallback: 0, standaloneDe: 0, weakNeutral: 0, polyphoneConflicts: 0 },
   }
@@ -518,6 +541,25 @@ export function generateBookLexicon(input: BookLexiconInput): BookLexiconResult 
     const result = readings.size > 1
     polyphonicCache.set(char, result)
     return result
+  }
+
+  // The old fixed 20-char set missed 薄/差/露/应/藏/解/仇 …; ranking now uses
+  // pinyin-pro's multiple readings, with the curated set as a fast fallback.
+  function isCandidatePolyphonic(word: string): boolean {
+    return Array.from(word).some((char) =>
+      HIGH_RISK_POLYPHONES.has(char) || BOOK_CONTEXT_POLYPHONES.has(char) || isPolyphonic(char))
+  }
+
+  function isProperNounCandidate(word: string, chars: string[], start: number): boolean {
+    const body = Array.from(word)
+    const end = start + body.length
+    if (body.length < 2 || body.length > 4) return false
+    if (COMMON_SURNAMES.has(body[0]!)) return true
+    if (chars[start - 1] === '姓') return true
+    if (NAME_TITLE_SUFFIXES.some((title) =>
+      chars.slice(end, end + title.length).join('') === title)) return true
+    if (PLACE_SUFFIXES.has(chars[end] ?? '')) return true
+    return false
   }
 
   function standaloneReading(word: string): Phone[] {
@@ -584,10 +626,17 @@ export function generateBookLexicon(input: BookLexiconInput): BookLexiconResult 
         const existing = candidates.get(word)
         if (existing) {
           existing.count += 1
+          // The OOV pass may have created this row first; the 地 rule still
+          // owns it, so mark it for the adverbialDe quota.
+          existing.adverbialDe = true
         } else {
-          candidates.set(word, { word, reading, count: 1 })
+          candidates.set(word, {
+            word, reading, count: 1,
+            polyphonic: isCandidatePolyphonic(word),
+            changedBases: 0, changedTones: 0,
+            properNoun: false, adverbialDe: true,
+          })
         }
-        adverbialDe.add(word)
         break
       }
     }
@@ -792,7 +841,17 @@ export function generateBookLexicon(input: BookLexiconInput): BookLexiconResult 
         if (existing) {
           existing.count += 1
         } else {
-          candidates.set(word, { word, reading, count: 1 })
+          candidates.set(word, {
+            word, reading, count: 1,
+            polyphonic: isCandidatePolyphonic(word),
+            changedBases: changed.filter((index) =>
+              engine[index]!.base !== span[index]!.base).length,
+            changedTones: changed.filter((index) =>
+              engine[index]!.base === span[index]!.base
+              && engine[index]!.tone !== span[index]!.tone).length,
+            properNoun: isProperNounCandidate(word, chars, start),
+            adverbialDe: false,
+          })
         }
       }
 
@@ -851,27 +910,51 @@ export function generateBookLexicon(input: BookLexiconInput): BookLexiconResult 
       word,
       reading,
       count: sandhiCounts.get(word) ?? 0,
+      polyphonic: isCandidatePolyphonic(word),
+      changedBases: 0,
+      changedTones: 1,
+      properNoun: false,
+      adverbialDe: false,
     })
   }
 
-  const sorted = Array.from(candidates.values()).sort((left, right) => {
-    const leftDe = adverbialDe.has(left.word) ? 1 : 0
-    const rightDe = adverbialDe.has(right.word) ? 1 : 0
-    if (leftDe !== rightDe) return rightDe - leftDe
-    // A row that pins a context-dependent reading is worth more than a row a
-    // single-tone pair happens to repeat, so polyphone words win the quota.
-    const leftPolyphone = containsPolyphone(left.word) ? 1 : 0
-    const rightPolyphone = containsPolyphone(right.word) ? 1 : 0
-    if (leftPolyphone !== rightPolyphone) return rightPolyphone - leftPolyphone
-    if (left.count !== right.count) return right.count - left.count
-    const lengthDiff =
-      Array.from(right.word).length - Array.from(left.word).length
+  const byCountThenLength = (a: Candidate, b: Candidate): number => {
+    if (a.count !== b.count) return b.count - a.count
+    const lengthDiff = Array.from(b.word).length - Array.from(a.word).length
     if (lengthDiff !== 0) return lengthDiff
-    return left.word.localeCompare(right.word, 'zh')
-  })
-  const selected = maxEntries > 0 ? sorted.slice(0, maxEntries) : []
-  stats.truncated = sorted.length - selected.length
+    return a.word.localeCompare(b.word, 'zh')
+  }
+  const tier = (entry: Candidate): number => {
+    if (entry.properNoun && entry.polyphonic) return 0
+    if (entry.polyphonic && entry.changedBases > 0) return 1
+    if (entry.polyphonic) return 2
+    return 3
+  }
+  const all = Array.from(candidates.values())
+  // 状语「地」先按上限取，避免大量副词短语把多音专名的配额吃光。
+  const deQuota = maxEntries > 0 ? Math.floor(maxEntries * ADVERBIAL_DE_QUOTA_RATIO) : 0
+  const adverbialSorted = all.filter((entry) => entry.adverbialDe).sort(byCountThenLength)
+  const otherSorted = all.filter((entry) => !entry.adverbialDe)
+    .sort((a, b) => tier(a) - tier(b) || byCountThenLength(a, b))
+  const adverbialPicked = adverbialSorted.slice(0, deQuota)
+  const otherPicked = otherSorted.slice(0, Math.max(0, maxEntries - adverbialPicked.length))
+  const selected = maxEntries > 0 ? [...adverbialPicked, ...otherPicked] : []
+  const sorted = [...adverbialSorted, ...otherSorted]
+  const selectedSet = new Set(selected)
+  const dropped = sorted.filter((entry) => !selectedSet.has(entry))
+  stats.truncated = all.length - selected.length
   stats.entries = selected.length
+  stats.truncatedWords = dropped.slice(0, 20).map((entry) => entry.word)
+  stats.truncatedByCategory = {
+    adverbialDe: dropped.filter((entry) => entry.adverbialDe).length,
+    properNounPolyphone: dropped.filter((entry) =>
+      entry.properNoun && entry.polyphonic).length,
+    polyphoneBaseChange: dropped.filter((entry) =>
+      entry.polyphonic && entry.changedBases > 0).length,
+    polyphone: dropped.filter((entry) =>
+      entry.polyphonic && !entry.changedBases).length,
+    other: dropped.filter((entry) => !entry.polyphonic).length,
+  }
 
   const lines = selected
     .slice()

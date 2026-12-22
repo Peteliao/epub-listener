@@ -71,6 +71,7 @@ interface FrontendResult {
   tokens: string[]
   reason?: string
   index?: number
+  degraded?: Array<{ kind: string; value: string }>
 }
 
 function runtime(options: {
@@ -286,6 +287,52 @@ describe('Matcha application frontend golden tokens', () => {
     expect(frontend('重庆\u200b银行')).toEqual({
       supported: true,
       tokens: ['chong2', 'qing4', 'yin2', 'hang2'],
+    })
+  })
+
+  it('drops a leading ID-7 boundary only when no spoken token precedes the word', () => {
+    const lexicon = [
+      '占便宜 " zhan4 pian2 yi',
+      '经历 " jing1 li4 "',
+      '他 ta1', '很 hen3', '好 hao3', '没 mei2', '够 gou4',
+    ].join('\n')
+    const tokensText = [
+      'zhan4', 'pian2', 'yi', 'jing1', 'li4', 'ta1', 'hen3', 'hao3',
+      'mei2', 'gou4', ',', '.', '"',
+    ].map((symbol, id) => `${symbol} ${id}`).join('\n')
+    const spoken = ['zhan4', 'pian2', 'yi', 'mei2', 'gou4', '.']
+    // 请求开头：前导 " 被剥掉（占 不再被压）。
+    expect(frontendWith('占便宜没够。', lexicon, tokensText)).toEqual({
+      supported: true, tokens: spoken,
+    })
+    // 句首中文引号是 OOV、不产生 token：仍算请求开头（旧 index === 0 判定在此失效）。
+    expect(frontendWith('“占便宜没够。', lexicon, tokensText)).toEqual({
+      supported: true, tokens: spoken,
+    })
+    // 句首 U+200B 保护屏障不产生 token：同样仍算请求开头。
+    expect(frontendWith('\u200b占便宜没够。', lexicon, tokensText)).toEqual({
+      supported: true, tokens: spoken,
+    })
+    // 句中已有语音 token 时保留前导 "（第五轮复听：句中丢边界会让 pian2 合并邻音）。
+    expect(frontendWith('他占便宜没够。', lexicon, tokensText)).toEqual({
+      supported: true, tokens: ['ta1', '"', ...spoken],
+    })
+    // 前面已有标点 token（停顿）时也不再算请求开头，边界保留。
+    expect(frontendWith('，占便宜没够。', lexicon, tokensText)).toEqual({
+      supported: true, tokens: [',', '"', ...spoken],
+    })
+    // U+2060/U+2061 重置后的新合成单元（atRequestStart=false）必须保留前导 "。
+    pureContext.input = '占便宜没够。'
+    pureContext.lexicon = lexicon
+    pureContext.tokens = tokensText
+    const resetPart = runInContext(
+      'matchaTextToTokens(input, createMatchaFrontend(lexicon, tokens), { atRequestStart: false })',
+      pureContext,
+    ) as FrontendResult
+    expect(resetPart).toEqual({ supported: true, tokens: ['"', ...spoken] })
+    // 经历不在白名单里：句首同样保留前导 "（om-0004 实测去掉后第二音节被吞）。
+    expect(frontendWith('经历很好。', lexicon, tokensText)).toEqual({
+      supported: true, tokens: ['"', 'jing1', 'li4', '"', 'hen3', 'hao3', '.'],
     })
   })
 
@@ -913,6 +960,7 @@ describe('enhancePcm', () => {
   const RATE = 22050
   const HEAD_PAD = Math.round(RATE * 0.04)
   const TAIL_PAD = Math.round(RATE * 0.05)
+  const PREROLL = Math.round(RATE * 0.03)
 
   function silence(ms: number): Float32Array {
     return new Float32Array(Math.round((RATE * ms) / 1000))
@@ -943,14 +991,34 @@ describe('enhancePcm', () => {
 
     expect(output.subarray(0, HEAD_PAD).every((value) => value === 0)).toBe(true)
     expect(output.subarray(output.length - TAIL_PAD).every((value) => value === 0)).toBe(true)
-    expect(output.subarray(HEAD_PAD, HEAD_PAD + 5).some((value) => Math.abs(value) > 0.05)).toBe(true)
+    // The 40ms digital-zero pad is followed by up to 30ms of real pre-roll
+    // samples; in this synthetic input the pre-roll is the leading silence, so
+    // the tone begins exactly 30ms after the pad.
+    expect(output.subarray(HEAD_PAD, HEAD_PAD + PREROLL).every((value) => value === 0)).toBe(true)
+    expect(output.subarray(HEAD_PAD + PREROLL, HEAD_PAD + PREROLL + 5)
+      .some((value) => Math.abs(value) > 0.05)).toBe(true)
     expect(output.length).toBeGreaterThan(HEAD_PAD + 100 * RATE / 1000 + TAIL_PAD)
+  })
+
+  it('keeps a weak consonant onset that the old 2%-of-peak floor cut off', () => {
+    // A soft fricative/affricate attack (RMS 0.004) before a loud vowel (0.5):
+    // 0.004 is below the old peak*0.02 = 0.01 floor but above the conservative
+    // min(peak*0.004, 0.0012) = 0.0012 floor. The old code started at the vowel
+    // and erased the whole 60ms onset; the new floor + 30ms pre-roll keeps it.
+    const input = concat(silence(50), tone(60, 0.004), tone(100, 0.5), silence(100))
+    const output = enhance(input)
+    // Onset starts 30ms after the head pad (pre-roll = 30ms before the 50ms mark).
+    const onsetStart = HEAD_PAD + PREROLL
+    const onsetWindow = output.subarray(onsetStart + 5, onsetStart + 55)
+    const peak = Math.max(...Array.from(onsetWindow, (value) => Math.abs(value)))
+    expect(peak).toBeGreaterThan(0.0005)
   })
 
   it('never fades a speech sample at the clip edge', () => {
     const output = enhance(concat(silence(20), tone(100, 0.2), silence(20)))
-    const firstSpeech = HEAD_PAD + 1
+    const firstSpeech = output.findIndex((value, index) => index >= HEAD_PAD && Math.abs(value) > 0.05)
 
+    expect(firstSpeech).toBeGreaterThan(HEAD_PAD)
     expect(output[firstSpeech]).toBeGreaterThan(0.05)
     expect(output[firstSpeech]).toBe(output[firstSpeech + 1])
   })
@@ -967,6 +1035,39 @@ describe('enhancePcm', () => {
     // Gain scaling applies, so the final ramp sample only needs to stay above
     // digital zero instead of the old threshold.
     expect(Math.abs(lastInputSample)).toBeGreaterThan(0.0002)
+  })
+})
+
+describe('fallbackHanTokens', () => {
+  it('speaks only the first safe reading of a polyphonic rare character', () => {
+    ;(pureContext.self as Record<string, unknown>).pinyinPro = {
+      pinyin: () => [['a1', 'a2']],
+    }
+    try {
+      const result = frontendWith('䶮', '', 'a1 1\na2 2\n')
+      expect(result.tokens).toEqual(['a1'])
+      expect(result.degraded).toEqual(expect.arrayContaining([
+        { kind: 'fallback-alternative', value: 'a2' },
+      ]))
+    } finally {
+      delete (pureContext.self as Record<string, unknown>).pinyinPro
+    }
+  })
+
+  it('retries a toned phone when a toneless reading is rejected by strict mode', () => {
+    ;(pureContext.self as Record<string, unknown>).pinyinPro = { pinyin: () => [['er']] }
+    // Simulate a model that never trained the neutral `er` so the toned
+    // fallback path is exercised rather than the trained-neutral shortcut.
+    runInContext('TRAINED_NEUTRAL_PHONES.delete("er")', pureContext)
+    try {
+      expect(frontendWith('儿', '', 'er 1\ner2 2\n')).toMatchObject({
+        supported: true,
+        tokens: ['er2'],
+      })
+    } finally {
+      runInContext('TRAINED_NEUTRAL_PHONES.add("er")', pureContext)
+      delete (pureContext.self as Record<string, unknown>).pinyinPro
+    }
   })
 })
 
@@ -1033,7 +1134,7 @@ describe('context polyphone readings', () => {
     expect(pinyin).not.toHaveBeenCalled()
   })
 
-  it('reads the context inside the current segment only', () => {
+  it('reads context only inside the current utterance (U+2060)', () => {
     const windows: string[] = []
     withToolkit((text) => {
       windows.push(text)
@@ -1041,12 +1142,74 @@ describe('context polyphone readings', () => {
       return Array.from(text, () => 'zhang3')
     }, () => {
       expect(tokens(
-        '银行\u200b长',
+        '银行\u2060长',
         '银 yin2\n行 xing2\n长 chang2\n',
         'yin2 1\nxing2 2\nhang2 3\nchang2 4\nzhang3 5\n',
       )).toEqual({ supported: true, tokens: ['yin2', 'hang2', 'zhang3'] })
     })
     expect(windows.every((text) => !/[\u200b\u2060\u2061]/.test(text))).toBe(true)
+  })
+
+  it('reads through U+200B for context while keeping it a lookup boundary', () => {
+    const windows: string[] = []
+    const lexicon = '不 bu4\n占便宜 zhan4 pian2 yi\n'
+    const inventory = 'bu4 1\nbu2 2\nzhan4 3\npian2 4\nyi 5\n'
+    withToolkit((text) => {
+      windows.push(text)
+      return Array.from(text, (char) => (char === '不' ? 'bu2' : 'zhan4'))
+    }, () => {
+      // 保护词「占便宜」会在前面插 U+200B；不 的右上下文必须跨过去，
+      // 否则 pinyin-pro 只看「不」会读 bu4，丢掉不+四声的 bú 变调。
+      expect(tokens('不\u200b占便宜', lexicon, inventory))
+        .toEqual({ supported: true, tokens: ['bu2', 'zhan4', 'pian2', 'yi'] })
+      expect(tokens('不占便宜', lexicon, inventory))
+        .toEqual({ supported: true, tokens: ['bu2', 'zhan4', 'pian2', 'yi'] })
+    })
+    expect(windows).toContain('不占便宜')
+    expect(windows.every((text) => !/[\u200b\u2060\u2061]/.test(text))).toBe(true)
+  })
+
+  it('reads a noun 地 across a U+200B protection boundary', () => {
+    expect(tokens(
+      '空地\u200b上面',
+      '空 kong4\n地 de\n上面 shang4 mian4\n',
+      'kong4 1\nde 2\ndi4 3\nshang4 4\nmian4 5\n',
+    )).toEqual({ supported: true, tokens: ['kong4', 'di4', 'shang4', 'mian4'] })
+  })
+
+  it('keeps the worker context set in sync with the canonical source', () => {
+    const canonical = readFileSync(
+      new URL('../src/core/tts/contextPolyphones.ts', import.meta.url), 'utf8',
+    )
+    const chars = /CONTEXT_POLYPHONE_CHARS\s*=\s*'([^']+)'/.exec(canonical)?.[1]
+    const worker = /const CONTEXT_POLYPHONES = new Set\(Array\.from\('([^']+)'\)\)/.exec(source)?.[1]
+    expect(chars).toBeTruthy()
+    expect(worker).toBe(chars?.replace('地', ''))
+  })
+
+  it('applies context readings to newly admitted OOV polyphone chars', () => {
+    const cases = [
+      { text: '应酬', char: '应', base: 'ying1', reading: 'ying4', other: '酬', otherReading: 'chou2' },
+      { text: '露面', char: '露', base: 'lu4', reading: 'lou4', other: '面', otherReading: 'mian4' },
+      { text: '单于', char: '单', base: 'dan1', reading: 'chan2', other: '于', otherReading: 'yu2' },
+      { text: '出差', char: '差', base: 'cha1', reading: 'chai1', other: '出', otherReading: 'chu1' },
+      { text: '弹琴', char: '弹', base: 'dan4', reading: 'tan2', other: '琴', otherReading: 'qin2' },
+      { text: '干杯', char: '干', base: 'gan4', reading: 'gan1', other: '杯', otherReading: 'bei1' },
+      { text: '间隔', char: '间', base: 'jian1', reading: 'jian4', other: '隔', otherReading: 'ge2' },
+    ]
+    for (const item of cases) {
+      const lexicon = `${item.char} ${item.base}\n${item.other} ${item.otherReading}\n`
+      const inventory = `${item.base} 1\n${item.reading} 2\n${item.otherReading} 3\n`
+      const expected = Array.from(item.text, (char) =>
+        char === item.char ? item.reading : item.otherReading)
+      withToolkit((text) => Array.from(text, (char) =>
+        char === item.char ? item.reading : item.otherReading), () => {
+        expect(tokens(item.text, lexicon, inventory), item.text).toEqual({
+          supported: true,
+          tokens: expected,
+        })
+      })
+    }
   })
 
   it('keeps the lexicon reading when the context reading has no model token', () => {

@@ -18,6 +18,7 @@
 // This is the 2026-12-09 evidence generator for the chosen plan C; variant A is
 // the pre-C baseline (U+2061 is skipped by the G2P tokenizer, so its token
 // stream is unchanged by the production rule).
+import { segmentSyllables } from './lib/syllables.mjs'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createContext, runInContext } from 'node:vm'
@@ -194,140 +195,7 @@ function toFloat(samples) {
   return Float32Array.from(samples)
 }
 
-/**
- * Energy + zero-crossing DP segmentation of `k` syllables.
- *
- * A boundary must sit at a low-energy dip (or inside a pause shorter than
- * 150ms), gets a discount when speech bursts right after it (fricative/stop
- * onset) and pays a penalty for deviating from the typical 160ms syllable.
- * That reproduces the dip structure verified by hand on the 10ms envelope:
- * 书/递 and 递/给 are bounded by -46dB and -62dB valleys. Co-articulated
- * pairs (s1 了/我) still split inside one voiced stretch, so a segment that is
- * both short and much quieter than its neighbour is flagged `tailOf`.
- */
-function segmentSyllables(samples, rate, k, options = {}) {
-  const frameMs = options.frameMs ?? 10
-  const frame = Math.max(1, Math.round(rate * frameMs / 1000))
-  const offsetSamples = options.range?.[0] ?? 0
-  const endSamples = options.range?.[1] ?? samples.length
-  const offsetMs = (offsetSamples / rate) * 1000
-  const view = samples.subarray(offsetSamples, endSamples)
-  const windows = Math.floor(view.length / frame)
-  const db = new Float64Array(windows)
-  const zcr = new Float64Array(windows)
-  for (let index = 0; index < windows; index += 1) {
-    let sum = 0
-    let crossings = 0
-    const offset = index * frame
-    for (let i = 0; i < frame; i += 1) {
-      const value = view[offset + i] ?? 0
-      sum += value * value
-      if (i > 0 && (value >= 0) !== ((view[offset + i - 1] ?? 0) >= 0)) crossings += 1
-    }
-    const rms = Math.sqrt(sum / frame)
-    db[index] = rms > 0 ? Math.max(-80, 20 * Math.log10(rms)) : -80
-    zcr[index] = crossings / frame
-  }
-  const floorDb = options.floorDb ?? -46
-  let first = -1
-  let last = -1
-  for (let index = 0; index < windows; index += 1) if (db[index] >= floorDb) { first = index; break }
-  for (let index = windows - 1; index >= 0; index -= 1) if (db[index] >= floorDb) { last = index; break }
-  if (first < 0) {
-    first = 0
-    last = Math.max(0, windows - 1)
-  }
-  const from = Math.max(0, first - 1)
-  const to = Math.min(windows, last + 2)
-  const n = to - from
-  const millisPerFrame = frameMs
-  const minDur = Math.max(6, Math.round(60 / millisPerFrame))
-  const maxDur = Math.round(700 / millisPerFrame)
-  const target = Math.round(160 / millisPerFrame)
-  const lambda = options.lambda ?? 0.9
-  const jumpWeight = options.jumpWeight ?? 22
 
-  const cut = new Float64Array(n + 1).fill(0)
-  const usable = new Uint8Array(n + 1)
-  for (let position = 1; position < n; position += 1) {
-    const index = from + position
-    let nextLoud = -80
-    for (let d = 1; d <= 15 && index + d < windows; d += 1) {
-      nextLoud = Math.max(nextLoud, db[index + d])
-    }
-    if (db[index] < floorDb && nextLoud < floorDb) continue
-    const jump = zcr[Math.min(windows - 1, index + 1)] - zcr[Math.max(0, index - 1)]
-    cut[position] = db[index] - jumpWeight * Math.max(0, jump)
-    usable[position] = 1
-  }
-
-  const INF = Number.POSITIVE_INFINITY
-  const dp = Array.from({ length: k + 1 }, () => new Float64Array(n + 1).fill(INF))
-  const back = Array.from({ length: k + 1 }, () => new Int32Array(n + 1).fill(-1))
-  dp[0][0] = 0
-  for (let j = 1; j <= k; j += 1) {
-    for (let i = j * minDur; i <= n - (k - j) * minDur; i += 1) {
-      for (let length = minDur; length <= maxDur; length += 1) {
-        const prev = i - length
-        if (prev < (j - 1) * minDur) break
-        if (dp[j - 1][prev] === INF) continue
-        if (j !== k && !usable[i]) continue
-        const extra = (j === k ? 0 : cut[i])
-          + lambda * ((length - target) / 10) ** 2
-        const value = dp[j - 1][prev] + extra
-        if (value < dp[j][i]) {
-          dp[j][i] = value
-          back[j][i] = length
-        }
-      }
-    }
-  }
-  let boundaries
-  if (dp[k][n] === INF) {
-    boundaries = []
-    for (let index = 0; index <= k; index += 1) boundaries.push(Math.round((n * index) / k))
-  } else {
-    boundaries = [n]
-    let position = n
-    for (let j = k; j >= 1; j -= 1) {
-      position -= back[j][position]
-      boundaries.unshift(position)
-    }
-  }
-
-  const segments = []
-  for (let index = 0; index < k; index += 1) {
-    const startWindow = from + boundaries[index]
-    const endWindow = from + boundaries[index + 1]
-    const startSample = startWindow * frame
-    const endSample = Math.min(view.length, endWindow * frame)
-    let sum = 0
-    let segPeak = 0
-    for (let i = startSample; i < endSample; i += 1) {
-      sum += view[i] ** 2
-      const magnitude = Math.abs(view[i])
-      if (magnitude > segPeak) segPeak = magnitude
-    }
-    const count = Math.max(1, endSample - startSample)
-    const segRms = Math.sqrt(sum / count)
-    segments.push({
-      startSample: offsetSamples + startSample,
-      endSample: offsetSamples + endSample,
-      startMs: offsetMs + startWindow * millisPerFrame,
-      endMs: offsetMs + endWindow * millisPerFrame,
-      ms: (count / rate) * 1000,
-      rms: segRms,
-      db: segRms > 0 ? 20 * Math.log10(segRms) : -120,
-      peak: segPeak,
-    })
-  }
-  for (let index = 1; index < segments.length; index += 1) {
-    const current = segments[index]
-    const previous = segments[index - 1]
-    if (current.ms < 100 && current.db < previous.db - 5) current.tailOf = index - 1
-  }
-  return segments
-}
 
 /** Longest internal silence (>=100ms) that has speech on both sides. */
 function findInternalPause(samples, rate) {

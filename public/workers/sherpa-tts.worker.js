@@ -93,6 +93,16 @@ const SHORT_QUESTION_PUNCTUATION = /[？?！!]/u
 const SHORT_QUESTION_PHRASE =
   /(?:怎么|什么|这么|那么|为什么)(?:了|呢|啊|呀)?$/u
 const OOV_PUNCTUATION = /[\p{P}\p{S}\p{Z}\p{C}]/u
+
+// 句首豁免名单：这些词的词首静音边界在请求开头会让首音节被模型压掉
+// （占便宜没够。的「占」127.7ms → 220.6ms）。与 scripts/lib/reading.mjs 的
+// REQUEST_START_BOUNDARY_EXEMPT 一一对应，改动必须同时改两处。
+// 经历 与 谢天谢地 刻意不在名单里：真实 WASM 实测句首去掉前导 " 后第二/第三
+// 音节会被吞（经历 163/70ms vs 198/105ms；谢天谢地 267/174/70/163ms），
+// 见 npm run audit:omission 的 om-0004 / om-0008。
+const REQUEST_START_BOUNDARY_EXEMPT = new Set([
+  '占便宜', '地点', '空地', '地图',
+])
 const UNSUPPORTED_TEXT = /[\p{Script=Han}\p{L}\p{N}\p{M}]/u
 const HAN_CHAR = /^\p{Script=Han}$/u
 
@@ -119,6 +129,9 @@ const DIGIT_PHONES = ['ling2', 'yi1', 'er4', 'san1', 'si4', 'wu3', 'liu4', 'qi1'
 // would trade a skipped character for a wrong one. Unlisted characters fall
 // through to the sentence-level "skip this character" degradation below.
 const RARE_HAN_READINGS = new Map([])
+// A rejected toneless reading may have a single hand-verified toned form that
+// the model can speak (er -> er2). Never guess a tone for an arbitrary phone.
+const TONED_FALLBACKS = new Map([['er', 'er2']])
 
 // Neutral phones the Baker model was actually trained on. Mirrors
 // src/core/tts/trainedNeutrals.v1.txt — keep both lists in sync. A toneless
@@ -864,7 +877,7 @@ function createMatchaFrontend(lexiconText, tokensText) {
  * caller can still fall back to the system voice.
  */
 const PINYIN_PRO_URL = '../vendor/pinyin-pro.js'
-const FALLBACK_CONTEXT_CHARS = 4
+const FALLBACK_CONTEXT_CHARS = 6
 let pinyinToolkitLoaded = false
 
 function pinyinToolkit() {
@@ -899,13 +912,23 @@ function whitelistedReading(reading, frontend, strict = false) {
   return null
 }
 
-// U+200B is a word-boundary protection barrier, U+2060 opens a fresh
-// utterance and U+2061 is a seamless join: none of them may contribute
-// context. U+2062/U+2063 are acoustic breaths only, so lexicon lookup and
-// pinyin context may read straight through them while the audio layer keeps
-// the pause.
-const HARD_BOUNDARIES = new Set([
+function safeReading(reading, frontend, strict = true) {
+  const direct = whitelistedReading(reading, frontend, strict)
+  if (direct) return direct
+  const toned = TONED_FALLBACKS.get(String(reading ?? '').toLowerCase())
+  return toned ? whitelistedReading(toned, frontend, strict) : null
+}
+
+// U+200B is a word-boundary protection barrier: it must stay a hard boundary
+// for lexicon longest-match and request segmentation, but it is NOT a semantic
+// boundary — the text before/after it is still the same sentence. U+2060 (new
+// utterance) and U+2061 (seamless join) DO open a fresh contextual unit.
+// U+2062/U+2063 are acoustic breaths only, transparent to both.
+const LOOKUP_HARD_BOUNDARIES = new Set([
   WORD_JOINER, UTTERANCE_RESET, SEAMLESS_UTTERANCE_RESET,
+])
+const CONTEXT_HARD_BOUNDARIES = new Set([
+  UTTERANCE_RESET, SEAMLESS_UTTERANCE_RESET,
 ])
 const SOFT_BOUNDARIES = new Set([DIALOGUE_RESET, LONG_CLAUSE_RESET])
 
@@ -913,15 +936,17 @@ function contextWindow(chars, index) {
   const left = []
   for (let cursor = index - 1; cursor >= 0 && left.length < FALLBACK_CONTEXT_CHARS; cursor -= 1) {
     const char = chars[cursor]
-    if (HARD_BOUNDARIES.has(char)) break
-    if (SOFT_BOUNDARIES.has(char)) continue
+    if (CONTEXT_HARD_BOUNDARIES.has(char)) break
+    // U+200B is a lexicon barrier, not a semantic one: read through it but
+    // never put it into the string handed to pinyin-pro.
+    if (char === WORD_JOINER || SOFT_BOUNDARIES.has(char)) continue
     left.unshift(char)
   }
   const right = []
   for (let cursor = index + 1; cursor < chars.length && right.length < FALLBACK_CONTEXT_CHARS; cursor += 1) {
     const char = chars[cursor]
-    if (HARD_BOUNDARIES.has(char)) break
-    if (SOFT_BOUNDARIES.has(char)) continue
+    if (CONTEXT_HARD_BOUNDARIES.has(char)) break
+    if (char === WORD_JOINER || SOFT_BOUNDARIES.has(char)) continue
     right.push(char)
   }
   return { text: [...left, chars[index], ...right].join(''), target: left.length }
@@ -932,7 +957,7 @@ function logicalWordCandidates(chars, index, maxLength) {
   let cursor = index
   while (cursor < chars.length && candidates.length < maxLength) {
     const char = chars[cursor]
-    if (HARD_BOUNDARIES.has(char)) break
+    if (LOOKUP_HARD_BOUNDARIES.has(char)) break
     if (SOFT_BOUNDARIES.has(char)) {
       cursor += 1
       continue
@@ -948,13 +973,15 @@ function logicalWordCandidates(chars, index, maxLength) {
 // up, then alias known model-gap phones, then a hand-verified rare-char table.
 // Returning [] means "the character is Han but nothing speakable was found",
 // which the caller may degrade at sentence level; null means "not applicable".
-function fallbackHanTokens(chars, index, frontend) {
+function fallbackHanTokens(chars, index, frontend, alternatives = null) {
   const char = chars[index]
   if (!HAN_CHAR.test(char)) return null
   const candidates = []
   const addReading = (reading) => {
     if (!reading || reading === char) return
-    const direct = whitelistedReading(reading, frontend)
+    // Strict mode: a toneless token that exists but was never trained produces
+    // a strange/silent syllable. If a hand-verified toned form exists, use it.
+    const direct = safeReading(reading, frontend, true)
     if (direct) {
       for (const phone of direct) if (!candidates.includes(phone)) candidates.push(phone)
       return
@@ -989,7 +1016,11 @@ function fallbackHanTokens(chars, index, frontend) {
       // Fall through to the rare-char candidates gathered above.
     }
   }
-  return candidates.length > 0 ? candidates : null
+  if (!candidates.length) return null
+  // One Han character must never emit several syllables. Extra readings are
+  // reported as diagnostics but never spoken.
+  if (alternatives) for (const phone of candidates.slice(1)) alternatives.push(phone)
+  return [candidates[0]]
 }
 
 // The model lexicon stores one base reading per character, so a compound it
@@ -997,7 +1028,9 @@ function fallbackHanTokens(chars, index, frontend) {
 // 重 zhong4 in 重庆). pinyin-pro resolves these from the surrounding text, and
 // a reading is only used when the model has a token for it. 地 stays out on
 // purpose: the book overlay knows adverbial 地 better than pinyin-pro.
-const CONTEXT_POLYPHONES = new Set(Array.from('了着得长重行乐处还发觉为好数调降盛一不咳'))
+// Keep byte-identical to CONTEXT_POLYPHONES derived from
+// src/core/tts/contextPolyphones.ts (地 is handled by nounDeReading()).
+const CONTEXT_POLYPHONES = new Set(Array.from('了着得长重行乐处还发觉为好数调降盛一不咳应露单差转藏空相背种中会将难舍兴落几看塞度鲜当传分曲挑剥宁都参量作干薄间弹散解卷似'))
 
 // Three-insurance adverbial 地: never a bare pinyin-pro override. Mirrored in
 // scripts/lib/workerG2p.mjs; keep both copies byte-for-byte in policy.
@@ -1026,7 +1059,7 @@ function isBlockedNameEntityWord(word, chars, end) {
 // fired). Only flip to the noun reading in HIGH-PRECISION contexts where 地 is
 // unambiguously a noun; everything else keeps `de` so adverbial 地 is safe.
 const DE_NOUN_FOLLOWERS = new Set(Array.from('上下里面方中边带界势形点步'))
-const DE_NOUN_PREFIXES = new Set(Array.from('之扫种落占荒天田整'))
+const DE_NOUN_PREFIXES = new Set(Array.from('之扫种落占荒天田整工山本空驻基阵盆'))
 const DE_ANCIENT_STATES = new Set(Array.from('鲁晋秦卫赵'))
 
 // B1 fix: an adverbial stem before 地 (悄悄/慢慢/勇敢地/坚定地/温柔地 …) means
@@ -1106,11 +1139,22 @@ function isAdverbialStemBefore(chars, index) {
   return false
 }
 
+// U+200B only protects the lexicon match; the Han characters around it are
+// still adjacent in the sentence. Skip it when looking for the noun/particle
+// neighbours of 地 (the adverbial-stem helper already does the same).
+function adjacentChar(chars, index, step) {
+  let cursor = index + step
+  while (cursor >= 0 && cursor < chars.length && chars[cursor] === WORD_JOINER) {
+    cursor += step
+  }
+  return chars[cursor] ?? ''
+}
+
 function nounDeReading(chars, index, frontend) {
   if (chars[index] !== '地' || !frontend.tokens.has('di4')) return null
-  const previous = chars[index - 1] ?? ''
-  const next = chars[index + 1] ?? ''
-  const nextTwo = next + (chars[index + 2] ?? '')
+  const previous = adjacentChar(chars, index, -1)
+  const next = adjacentChar(chars, index, 1)
+  const nextTwo = next + adjacentChar(chars, index, 2)
   // 鲁地 / 晋地 / 秦地 … — ancient state names + 地: highest-precision noun.
   if (DE_ANCIENT_STATES.has(previous)) return ['di4']
   // 之地 / 种地 / 占地 … — high-precision noun prefix set.
@@ -1160,7 +1204,7 @@ function contextPolyphoneTokens(chars, index, frontend) {
   }
   // B3 point 4: contextual rewrites must not emit a toneless phone the model
   // never trained (e.g. 不 → bu), even though that token exists in tokens.txt.
-  return whitelistedReading(readings && readings[window.target], frontend, true)
+  return safeReading(readings && readings[window.target], frontend, true)
 }
 
 /**
@@ -1294,7 +1338,9 @@ function matchaTextToTokens(text, frontend, options = {}) {
           index += 1
           continue
         }
-        const fallback = fallbackHanTokens(chars, index, frontend)
+        const alternatives = []
+        const fallback = fallbackHanTokens(chars, index, frontend, alternatives)
+        for (const phone of alternatives) note('fallback-alternative', phone)
         if (!fallback) {
           if (degrade && HAN_CHAR.test(char)) {
             // A2 sentence-level degradation: drop just this one character and
@@ -1320,6 +1366,36 @@ function matchaTextToTokens(text, frontend, options = {}) {
         const contextual = contextPolyphoneTokens(chars, index, frontend)
         if (contextual) phones = contextual
       }
+      // A leading ID-7 silence boundary is redundant at the very start of the
+      // request (the utterance already opens fresh) and the model then compresses
+      // the first syllable: in 占便宜没够。 the 占 falls to 127.7ms with the
+      // boundary and recovers to 220.6ms without it (real WASM,
+      // scripts/scratch/probe-zhan-90ms.mjs). Everywhere else the boundary still
+      // earns its keep — dropping it mid-sentence made pian2 swell to 406ms and
+      // merge with its neighbour (polyphones.v1.txt, 第五轮复听).
+      //
+      // Only the REQUEST start is exempt, not every synthesis unit: a U+2060 /
+      // U+2061 reset deliberately opens a fresh unit in front of the words whose
+      // omission was confirmed, and those words need their leading boundary.
+      // The caller marks the first unit.
+      //
+      // "Request start" means no spoken token has been emitted yet in this
+      // synthesis input — not local index 0. A leading Chinese quote “ or a
+      // U+200B protection barrier puts the word at index 1+ while the request
+      // still opens fresh, and those cases must be exempt too (otherwise
+      // “占便宜没够。” keeps the boundary and crushes 占 again).
+      //
+      // The exemption is word-scoped: only the words whose request-start
+      // boundary is proven harmful are listed. 经历 is deliberately absent —
+      // without its leading boundary the second syllable is swallowed
+      // (163/70ms, normal/swallowed); with it the case measures 198/105ms
+      // (normal/normal, npm run audit:omission). The list lives in
+      // scripts/lib/reading.mjs for the audit mirrors.
+      if (options.atRequestStart !== false && tokens.length === 0
+        && REQUEST_START_BOUNDARY_EXEMPT.has(word)
+        && Array.isArray(phones) && phones[0] === '"') {
+        phones = phones.slice(1)
+      }
       if (!coverageOnly) {
         for (const phone of phones) {
           const failure = appendToken(phone, index)
@@ -1333,7 +1409,7 @@ function matchaTextToTokens(text, frontend, options = {}) {
 
   let rangeStart = 0
   for (let index = 0; index < chars.length; index += 1) {
-    if (!HARD_BOUNDARIES.has(chars[index])) continue
+    if (!LOOKUP_HARD_BOUNDARIES.has(chars[index])) continue
     const failure = appendRange(rangeStart, index)
     if (failure) return failure
     rangeStart = index + 1
@@ -1602,9 +1678,10 @@ async function synthesize(data) {
         // it is skipped and reported, so the rest of the sentence still speaks.
         // Empty token parts stay explicit so punctuation-only resets retain
         // the 120ms gap.
-        const converted = inputs.map((input) => matchaTextToTokens(input, slot.frontend, {
+        const converted = inputs.map((input, partIndex) => matchaTextToTokens(input, slot.frontend, {
           allowEmpty: Boolean(resetSegments),
           degrade: true,
+          atRequestStart: partIndex === 0,
         }))
         // Prefer diagnostics from the conversion actually synthesised over the
         // identical preflight scan, so FlightRecorder reflects what was spoken.
@@ -1718,6 +1795,15 @@ const EDGE_PAD_TAIL_MS = 50
 const DECAY_KEEP_MS = 50 // natural fade after the last speech window
 const EDGE_FADE_MS = 6
 const SPEECH_WINDOW_MS = 5
+// Real samples kept before the detected onset. Weak onsets (p/t/k/zh/ch/sh/f/x/s)
+// sit well below the vowel peak; cutting straight at the first loud window ate
+// the consonant (便宜。 便 150.9ms raw -> 5ms after trim). A 30ms pre-roll is
+// added inside the 40ms digital-zero head pad, never instead of it.
+const HEAD_PREROLL_MS = 30
+// How far a contiguous low-level consonant attack may extend the head anchor
+// backwards. Bounded and anchored on the stable 2%-of-peak detection so an
+// isolated noise window at the start of the file can never become the onset.
+const HEAD_ATTACK_MS = 60
 
 // Peak normalisation made a sentence as loud as its loudest syllable, so quiet
 // passages jumped in volume and stressed syllables got squashed. Match loudness
@@ -1744,10 +1830,19 @@ function enhancePcm(input, rate, volume = 1) {
     // so an absolute-only floor makes the trim end jitter by hundreds of ms.
     // The low absolute floor keeps quiet utterances; the record-relative part
     // keeps the boundary stable on loud ones.
-    const floor = Math.max(TRIM_THRESHOLD, peak * 0.02)
+    //
+    // The anchor stays the proven 2%-of-peak floor (two adjacent 5ms windows),
+    // which the waveform cannot push around. Once the vowel is anchored, the
+    // head walks backwards through a contiguous low-level attack using the
+    // conservative min(peak * 0.004, 0.0012) floor from trimForSeamlessJoin
+    // (capped at HEAD_ATTACK_MS), so soft consonants are kept without letting
+    // isolated noise at file start become the onset. The tail keeps the exact
+    // same anchor floor and formula as before.
+    const anchorFloor = Math.max(TRIM_THRESHOLD, peak * 0.02)
+    const attackFloor = Math.max(TRIM_THRESHOLD, Math.min(peak * 0.004, 0.0012))
     const loud = new Uint8Array(windows)
     for (let index = 0; index < windows; index += 1) {
-      loud[index] = rms[index] >= floor ? 1 : 0
+      loud[index] = rms[index] >= anchorFloor ? 1 : 0
     }
     // Two neighbouring loud windows mark speech: a single stray sample in a
     // pause must not extend the trim, and a quiet decay tail must not be cut.
@@ -1756,12 +1851,19 @@ function enhancePcm(input, rate, volume = 1) {
       if (first < 0) first = index
       last = index
     }
+    if (first >= 0) {
+      const minOnset = Math.max(0, first - Math.floor(HEAD_ATTACK_MS / SPEECH_WINDOW_MS))
+      while (first > minOnset && rms[first - 1] >= attackFloor) first -= 1
+    }
   }
 
   let start = 0
   let end = input.length
   if (first >= 0) {
-    start = first * frame
+    // Keep real samples before the detected onset: the first two loud 5ms
+    // windows only mark where the vowel is already strong, not where the
+    // consonant began.
+    start = Math.max(0, first * frame - Math.round(rate * HEAD_PREROLL_MS / 1000))
     end = Math.min(input.length, (last + 2) * frame + Math.round(rate * DECAY_KEEP_MS / 1000))
   }
   if (end - start < rate * 0.05) {

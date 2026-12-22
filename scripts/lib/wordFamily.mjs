@@ -140,6 +140,43 @@ export const WORD_FAMILY = Object.freeze([
   },
 ])
 
+/**
+ * 2026-12-21: 四个典型「便宜」语境，供 DSP 完整性实验（scripts/lab-integrity.mjs）
+ * 与读音对照实验（scripts/lab-pianyi.mjs）共用。
+ *
+ * 四个句子分别覆盖：裸词作形容词、裸词作定语、以及两个三字词。它们不只测读音，
+ * 还测句末轻声「宜」与词首「便」在 worker 的 enhancePcm 切边之后是否还完整——DSP
+ * 的峰值相对阈值会把安静音节当成静音切掉，正是「便含糊、宜发虚」的另一半原因。
+ *
+ * word/offset 指向「便」在这个词里的位置；phone 固定为 pian2。
+ */
+export const PIANYI_CONTEXT_CASES = Object.freeze([
+  {
+    id: 'py-0001', status: 'needs-listening', advisory: true, word: '便宜', char: '便', offset: 0, phone: 'pian2',
+    sentences: ['这东西很便宜。'],
+    measureAppSegment: true,
+    note: '裸词·形容词：便宜在句末，轻声「宜」紧跟句号，最容易被切边切掉。',
+  },
+  {
+    id: 'py-0002', status: 'needs-listening', advisory: true, word: '便宜', char: '便', offset: 0, phone: 'pian2',
+    sentences: ['买点便宜的衣服。'],
+    measureAppSegment: true,
+    note: '裸词·定语：便宜夹在句中，前有「点」后有「的」；「便宜的」试验行已撤回，按裸词轻声 pian2 yi + 的 de。',
+  },
+  {
+    id: 'py-0003', status: 'needs-listening', advisory: true, word: '小便宜', char: '便', offset: 1, phone: 'pian2',
+    sentences: ['贪小便宜吃大亏。'],
+    measureAppSegment: true,
+    note: '三字词·贪小便宜：整词行 xiao3 pian2 yi2（第十三轮起带调），「小」在词首。',
+  },
+  {
+    id: 'py-0004', status: 'needs-listening', advisory: true, word: '占便宜', char: '便', offset: 1, phone: 'pian2',
+    sentences: ['占便宜没够。'],
+    measureAppSegment: true,
+    note: '三字词·占便宜：整词行带词首静音边界「"」；第十三轮起句首第 0 字符不注前导 "，避免「占」被压 42%。',
+  },
+])
+
 /** Words that must NOT be touched by the family repair. */
 export const EXCLUSIONS = Object.freeze([
   { word: '便宜从事', char: '便', offset: 0, phone: 'bian4' },
@@ -511,6 +548,71 @@ export const STEAL_EXCLUSIONS = Object.freeze([
 ])
 
 /**
+ * 2026-12-21 eleventh round: two 便 in a row.
+ *
+ * The steal cases above are single-便 compounds (不便宜 = 不 + 便 + 宜). When the
+ * text carries two 便 in a row (即便便宜 = 即 + 便 + 便 + 宜) the longer X便 word
+ * is CORRECT and the pián reading belongs to the second 便. Longest match already
+ * resolves this; these cases lock it in so a future 便宜-family rule cannot
+ * swallow the first 便.
+ */
+export const DOUBLE_BIAN_CASES = Object.freeze([
+  { phrase: '即便便宜', occurrence: 2, phone: 'pian2', firstPhone: 'bian4', stolen: '即便' },
+  { phrase: '方便便宜', occurrence: 2, phone: 'pian2', firstPhone: 'bian4', stolen: '方便' },
+  { phrase: '顺便便宜', occurrence: 2, phone: 'pian2', firstPhone: 'bian4', stolen: '顺便' },
+  { phrase: '简便便宜', occurrence: 2, phone: 'pian2', firstPhone: 'bian4', stolen: '简便' },
+])
+
+/**
+ * 2026-12-21 eleventh round: genuine X便+宜 words that must keep bian4.
+ * They are the only runtime rows that contain 便 and 宜 together while reading
+ * biàn; every other such row belongs to the 便宜 family (便=pian2, 宜=轻声 yi).
+ */
+export const PIANYI_EXCLUSION_WORDS = Object.freeze([
+  '便宜从事',
+  '便宜施行',
+  '便宜行事',
+])
+
+/**
+ * 2026-12-21 第十三轮：便宜族「宜」的调值按语境分化。
+ *
+ * 依据是真人盲听（scripts/lab-pianyi.mjs，5 语境 × 4 变体）：
+ *   c1 这东西很便宜。    选轻声 —— 句末形容词；yi2 会把整词拉到 801ms（+72%）。
+ *   c2 买点便宜的衣服。  选带调 —— 定语；便 185.8→243.8ms、宜 301.9→197.4ms。
+ *   c3 贪小便宜吃大亏。  盲听听众选带调，但真实 WASM 复测（lab-pianyi-final）显示带调
+ *     会让「讨便宜 / 贪便宜」重新出现第六轮记录的连读合并（便 379/384ms、宜 424ms），
+ *     逐词硬检查也判未通过 —— 三字便宜词因此保持轻声，只在「便宜的」定语行上带调。
+ *   c4 占便宜没够。      四个变体全否 —— 病根是句首静音边界压掉「占」，不是调值。
+ *   c5 便宜。            四个变体全否 —— 孤立词的起音/收尾问题，与调值无关。
+ *
+ * 2026-12-22 第十五轮（真人听测 listen.html）：小便宜 / 捡便宜 的 yi2 样本分别被听成
+ * 「便字没读」与「捡 en 宜」，按听测结论回退轻声；讨便宜 / 贪便宜 保持轻声（带调
+ * 便 379.1/384.1ms、宜 424.0ms，双阳平合并复现）。便宜的 / 便宜货 暂保留 yi2 待定。
+ *
+ * 轻声（裸词 / 虚词 + 裸词 / 句末形容词 / 三字便宜词 / 便宜的）与带调（仅 便宜货，
+ * 模型原生稀缺音节极限）并存，所以「便宜」的读音不能全局统一，必须逐词钉死。
+ *
+ * 这张表是门禁用的「政策」：scripts/audit-word-family.mjs 拿它核对运行时词典，
+ * 未登记的便宜族词一律算违规——新增便宜族词必须先在这里表态。
+ */
+export const PIANYI_YI_TONES = Object.freeze({
+  便宜: 'yi',
+  占便宜: 'yi',
+  大便宜: 'yi',
+  不便宜: 'yi',
+  就便宜: 'yi',
+  以便宜: 'yi',
+  得便宜: 'yi',
+  趁便宜: 'yi',
+  小便宜: 'yi',
+  捡便宜: 'yi',
+  讨便宜: 'yi',
+  贪便宜: 'yi',
+  便宜货: 'yi2',
+})
+
+/**
  * 2026-11-11 eighth round: single-character 长.
  *
  * The base lexicon's single-char fallback is `zhang3`, and bookLexicon only
@@ -848,7 +950,9 @@ export const PREFIX_STEAL_CASES = Object.freeze([
  * (it would split 占便宜). Dynamic rows only ADD words; the static table stays.
  */
 export function overlayProtectedWords(overlayEntries, staticWords = []) {
-  const excluded = new Set(['便宜'])
+  // 「便宜」与「便宜的」都不能进保护词表：它们会落在「占便宜」的内部
+  // （占|便宜的），保护词扫描会在中间插 U+200B，把「占便宜」整词切断。
+  const excluded = new Set(['便宜', '便宜的'])
   const words = new Set(staticWords)
   for (const word of overlayEntries.keys()) {
     const chars = Array.from(word)
@@ -882,3 +986,4 @@ export function prepareRuntimeTextWithOverlay(text, assets, lists = loadWordList
 export function appSegmentsWithOverlay(sentence, word, assets, lists = loadWordLists()) {
   return appSegmentsFromPrepared(prepareRuntimeTextWithOverlay(sentence, assets, lists), word)
 }
+

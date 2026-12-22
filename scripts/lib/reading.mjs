@@ -68,6 +68,36 @@ export function parseTokens(text) {
 // It is not a reading, so every pronunciation check ignores it.
 export const BOUNDARY_PHONE = '"'
 
+/**
+ * Drop a leading ID-7 silence boundary when the word starts at position 0 of
+ * the request being synthesized.
+ *
+ * The boundary is redundant at the very start of an utterance (it already
+ * opens fresh) and the model then compresses the first syllable: in 占便宜没够。
+ * the 占 falls to 127.7ms with the boundary and recovers to 220.6ms without it
+ * (real WASM, scripts/scratch/probe-zhan-90ms.mjs). Mid-sentence the boundary
+ * still earns its keep — dropping it there made pian2 swell to 406ms and merge
+ * with its neighbour (polyphones.v1.txt, 第五轮复听) — so only position 0 is
+ * exempt.
+ *
+ * Shared by the audit mirrors (scripts/lib/fusionRisk.mjs,
+ * scripts/lib/workerG2p.mjs) so every measurement sees the same token stream
+ * as the production worker, which keeps its own copy inside the Worker bundle.
+ * 经历 与 谢天谢地 刻意不在名单里：真实 WASM 实测句首去掉前导 " 后第二/第三
+ * 音节会被吞（经历 163/70ms vs 198/105ms；谢天谢地 267/174/70/163ms），
+ * 见 npm run audit:omission 的 om-0004 / om-0008。
+ */
+export const REQUEST_START_BOUNDARY_EXEMPT = new Set([
+  '占便宜', '地点', '空地', '地图',
+])
+
+export function dropLeadBoundaryAtStart(phones, atRequestStart) {
+  if (!atRequestStart) return phones
+  if (!Array.isArray(phones) || phones.length === 0) return phones
+  if (phones[0] !== BOUNDARY_PHONE) return phones
+  return phones.slice(1)
+}
+
 export function phoneticPhones(reading) {
   return reading.split(/\s+/).filter((phone) => phone && phone !== BOUNDARY_PHONE)
 }

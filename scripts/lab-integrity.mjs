@@ -38,7 +38,7 @@ import {
 import {
   caseStream, parseOmissionCases, sentenceCoverage,
 } from './lib/omission.mjs'
-import { appSegments, loadWordLists } from './lib/wordFamily.mjs'
+import { PIANYI_CONTEXT_CASES, appSegments, loadWordLists } from './lib/wordFamily.mjs'
 
 const CASES = resolve(ROOT, 'src/core/tts/omissionCases.v1.jsonl')
 const WORKER_PATH = 'public/workers/sherpa-tts.worker.js'
@@ -94,7 +94,8 @@ function printHelp() {
 PCM 都过一遍 worker 的 enhancePcm（基线版本与当前版本各一次），用来判断 DSP
 改动对听感指标是帮忙还是拖后腿。
 
-  --case=<id[,id...]>   只测这些案例（单案例很快）
+  --case=<id[,id...]>   只测这些案例（单案例很快）。om-* 来自 omissionCases.v1.jsonl，
+                         py-* 是四个「便宜」典型语境
   --limit=N             每个案例最多测 N 条句子（原句 + 书中整句合计）
   --baseline-ref=<sha>  基线 worker 的 git 版本（默认 ${DEFAULT_BASELINE_REF}）
   --no-seamless         跳过 seamlessUtteranceResets 的拆分/整句对比
@@ -349,8 +350,11 @@ async function main() {
   const identicalSource = currentSource === baselineSource
 
   const assets = await loadMatchaAssets()
-  const cases = parseOmissionCases(readFileSync(CASES, 'utf8'))
-    .filter((item) => !options.cases || options.cases.includes(item.id))
+  // omissionCases（已确认的漏读案例）+ 四个「便宜」典型语境。
+  const cases = [
+    ...parseOmissionCases(readFileSync(CASES, 'utf8')),
+    ...PIANYI_CONTEXT_CASES,
+  ].filter((item) => !options.cases || options.cases.includes(item.id))
   if (!cases.length) throw new Error(`找不到案例：${(options.cases ?? []).join(', ')}`)
 
   const seamlessRules = new Map(WORD_LISTS.seamlessResets.map((rule) => [rule.word, rule.after]))
@@ -360,6 +364,7 @@ async function main() {
   const rows = []
   const skipped = []
   const regressions = []
+  const advisories = []
 
   console.log(`DSP 完整性实验：基线 ${options.baselineRef} · 当前工作区`
     + `${identicalSource ? '（两者源码相同）' : ''}`)
@@ -496,7 +501,13 @@ async function main() {
         }
 
         rows.push(row)
-        if (reasons.length) regressions.push({ id: item.id, sentence, reasons })
+        if (reasons.length) {
+          const record = { id: item.id, sentence, reasons }
+          // 新增用例（便宜族）测的是「当前 DSP 相对旧基线的差距」，不是本次改动的
+          // 回归。这类差距要照实测、照实列，但不能因为新增用例就让整条门禁变红。
+          if (item.advisory) advisories.push(record)
+          else regressions.push(record)
+        }
 
         console.log(`  ${pad(item.id, 24)} ${pad(clip(sentence, 20), 42)}`
           + ` 原始 ${pad(formatValues(whole.values.raw), 14)}`
@@ -543,6 +554,7 @@ async function main() {
     measured: rows.length,
     skipped,
     regressions,
+    advisories,
     rows,
   }
 
@@ -555,6 +567,12 @@ async function main() {
   console.log(`测量 ${rows.length} 条 · 跳过 ${skipped.length} 条 · 用时 ${(elapsedMs / 1000).toFixed(1)}s`)
   console.log(`产物 ${options.out}`)
   console.log(`摘要 ${options.summary}`)
+  if (advisories.length) {
+    console.log(`另有 ${advisories.length} 处「待复听」差距（新增用例暴露，非本次改动引入）：`)
+    for (const item of advisories) {
+      console.log(`  ${item.id} ${clip(item.sentence, 24)}：${item.reasons.join('；')}`)
+    }
+  }
   if (regressions.length) {
     console.log(`当前 DSP 相对基线 ${options.baselineRef} 出现 ${regressions.length} 处回归：`)
     for (const item of regressions) {
@@ -618,6 +636,13 @@ function renderMarkdown(report) {
     lines.push(`当前 DSP 相对基线 ${report.baselineRef} 无回归。`)
   } else {
     for (const item of report.regressions) {
+      lines.push(`- ${item.id} ${item.sentence}：${item.reasons.join('；')}`)
+    }
+  }
+
+  if (report.advisories?.length) {
+    lines.push('', '## 待复听（新增用例暴露的既有差距，不计入门禁退出码）', '')
+    for (const item of report.advisories) {
       lines.push(`- ${item.id} ${item.sentence}：${item.reasons.join('；')}`)
     }
   }

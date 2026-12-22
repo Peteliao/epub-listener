@@ -2,7 +2,12 @@
 // boundary policy and pinyin fallback in lockstep with the production worker:
 // U+2062/U+2063 are acoustic breaths (transparent to lookup), while U+200B,
 // U+2060 and U+2061 are hard barriers that split a fresh lookup.
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { pinyin } from 'pinyin-pro'
+import {
+  dropLeadBoundaryAtStart, REQUEST_START_BOUNDARY_EXEMPT, ROOT, TRAINED_NEUTRAL_PHONES,
+} from './reading.mjs'
 
 export const WORD_JOINER = '\u200b'
 export const UTTERANCE_RESET = '\u2060'
@@ -10,14 +15,29 @@ export const DIALOGUE_RESET = '\u2062'
 export const LONG_CLAUSE_RESET = '\u2063'
 export const SEAMLESS_UTTERANCE_RESET = '\u2061'
 
+// U+200B stays a hard boundary for lexicon longest-match, but it is transparent
+// to pinyin context. Sync with LOOKUP_HARD_BOUNDARIES / CONTEXT_HARD_BOUNDARIES
+// in sherpa-tts.worker.js.
 export const HARD_BOUNDARIES = new Set([
   WORD_JOINER, UTTERANCE_RESET, SEAMLESS_UTTERANCE_RESET,
 ])
+export const LOOKUP_HARD_BOUNDARIES = HARD_BOUNDARIES
+export const CONTEXT_HARD_BOUNDARIES = new Set([
+  UTTERANCE_RESET, SEAMLESS_UTTERANCE_RESET,
+])
 export const SOFT_BOUNDARIES = new Set([DIALOGUE_RESET, LONG_CLAUSE_RESET])
-export const CONTEXT_POLYPHONES = new Set(
-  Array.from('了着得长重行乐处还发觉为好数调降盛一不咳'),
+// Read the canonical source so the dev mirror can never drift from the app's
+// policy. 地 stays out of the worker set (nounDeReading owns it).
+const CANONICAL_SOURCE = readFileSync(
+  resolve(ROOT, 'src/core/tts/contextPolyphones.ts'), 'utf8',
 )
-const FALLBACK_CONTEXT_CHARS = 4
+const canonicalMatch = /CONTEXT_POLYPHONE_CHARS\s*=\s*'([^']+)'/.exec(CANONICAL_SOURCE)
+if (!canonicalMatch) throw new Error('contextPolyphones.ts: 找不到 CONTEXT_POLYPHONE_CHARS')
+export const CONTEXT_POLYPHONE_CHARS = canonicalMatch[1]
+export const CONTEXT_POLYPHONES = new Set(
+  Array.from(CONTEXT_POLYPHONE_CHARS.replace('地', '')),
+)
+const FALLBACK_CONTEXT_CHARS = 6
 const HAN_CHAR = /^\p{Script=Han}$/u
 
 // Three-insurance adverbial 地: never a bare pinyin-pro override.
@@ -44,7 +64,7 @@ function isBlockedNameEntityWord(word, chars, end) {
 // `de` (particle); only these unambiguous noun contexts flip to `di4`.
 // Keep this list byte-for-byte in sync with sherpa-tts.worker.js nounDeReading.
 const DE_NOUN_FOLLOWERS = new Set(Array.from('上下里面方中边带界势形点步'))
-const DE_NOUN_PREFIXES = new Set(Array.from('之扫种落占荒天田整'))
+const DE_NOUN_PREFIXES = new Set(Array.from('之扫种落占荒天田整工山本空驻基阵盆'))
 const DE_ANCIENT_STATES = new Set(Array.from('鲁晋秦卫赵'))
 const DE_ADVERBIAL_STEMS = new Set([
   ...Array.from('猛啪忽倏霍蓦突怎恁'),
@@ -109,11 +129,19 @@ function isAdverbialStemBefore(chars, index) {
   return false
 }
 
+function adjacentChar(chars, index, step) {
+  let cursor = index + step
+  while (cursor >= 0 && cursor < chars.length && chars[cursor] === WORD_JOINER) {
+    cursor += step
+  }
+  return chars[cursor] ?? ''
+}
+
 export function nounDeReading({ chars, index, tokens }) {
   if (chars[index] !== '地' || !tokens.has('di4')) return null
-  const previous = chars[index - 1] ?? ''
-  const next = chars[index + 1] ?? ''
-  const nextTwo = next + (chars[index + 2] ?? '')
+  const previous = adjacentChar(chars, index, -1)
+  const next = adjacentChar(chars, index, 1)
+  const nextTwo = next + adjacentChar(chars, index, 2)
   if (DE_ANCIENT_STATES.has(previous)) return ['di4']
   if (DE_NOUN_PREFIXES.has(previous)) return ['di4']
   if (previous === '、' || next === '、') return ['di4']
@@ -142,15 +170,15 @@ export function contextWindow(chars, index) {
   const left = []
   for (let cursor = index - 1; cursor >= 0 && left.length < FALLBACK_CONTEXT_CHARS; cursor -= 1) {
     const char = chars[cursor]
-    if (HARD_BOUNDARIES.has(char)) break
-    if (SOFT_BOUNDARIES.has(char)) continue
+    if (CONTEXT_HARD_BOUNDARIES.has(char)) break
+    if (char === WORD_JOINER || SOFT_BOUNDARIES.has(char)) continue
     left.unshift(char)
   }
   const right = []
   for (let cursor = index + 1; cursor < chars.length && right.length < FALLBACK_CONTEXT_CHARS; cursor += 1) {
     const char = chars[cursor]
-    if (HARD_BOUNDARIES.has(char)) break
-    if (SOFT_BOUNDARIES.has(char)) continue
+    if (CONTEXT_HARD_BOUNDARIES.has(char)) break
+    if (char === WORD_JOINER || SOFT_BOUNDARIES.has(char)) continue
     right.push(char)
   }
   return { text: [...left, chars[index], ...right].join(''), target: left.length }
@@ -172,12 +200,24 @@ export function logicalWordCandidates(chars, index, maxLength) {
   return candidates
 }
 
-export function whitelistedReading(reading, tokens) {
+export function whitelistedReading(reading, tokens, strict = false) {
   if (!reading || typeof reading !== 'string') return null
   for (const candidate of [reading, reading.replace(/0$/, '')]) {
-    if (tokens.has(candidate)) return [candidate]
+    if (!tokens.has(candidate)) continue
+    if (strict && !/[1-4]$/.test(candidate)
+      && !TRAINED_NEUTRAL_PHONES.has(String(candidate).toLowerCase())) continue
+    return [candidate]
   }
   return null
+}
+
+const TONED_FALLBACKS = new Map([['er', 'er2']])
+
+export function safeReading(reading, tokens, strict = true) {
+  const direct = whitelistedReading(reading, tokens, strict)
+  if (direct) return direct
+  const toned = TONED_FALLBACKS.get(String(reading ?? '').toLowerCase())
+  return toned ? whitelistedReading(toned, tokens, strict) : null
 }
 
 function pinyinReadings(text) {
@@ -199,6 +239,8 @@ export function resolveWorkerPhones({
   tokens,
   maxLength,
   coverageOnly = false,
+  atRequestStart = true,
+  atSpokenStart = true,
 }) {
   const char = chars[index]
   const candidates = logicalWordCandidates(chars, index, maxLength)
@@ -233,7 +275,7 @@ export function resolveWorkerPhones({
     if (!HAN_CHAR.test(char)) return null
     const window = contextWindow(chars, index)
     const reading = pinyinReadings(window.text)?.[window.target]
-    const fallback = whitelistedReading(reading, tokens)
+    const fallback = safeReading(reading, tokens, true)
     if (!fallback) return null
     phones = fallback
     matchedLength = 1
@@ -245,9 +287,20 @@ export function resolveWorkerPhones({
     && CONTEXT_POLYPHONES.has(char)) {
     const window = contextWindow(chars, index)
     const reading = pinyinReadings(window.text)?.[window.target]
-    const contextual = whitelistedReading(reading, tokens)
+    const contextual = safeReading(reading, tokens, true)
     if (contextual) phones = contextual
   }
+
+  // A leading ID-7 silence boundary at the very start of the request is
+  // redundant and compresses the first syllable; mirror the worker's rule.
+  // Only the request start is exempt — a U+2060/U+2061 reset deliberately opens
+  // a fresh unit in front of the words whose omission was confirmed.
+  // "Request start" is tracked by the caller as "no spoken token emitted yet",
+  // not char index 0: leading OOV punctuation or U+200B still opens fresh.
+  phones = dropLeadBoundaryAtStart(
+    phones,
+    atRequestStart !== false && atSpokenStart && REQUEST_START_BOUNDARY_EXEMPT.has(word),
+  )
 
   return {
     word,

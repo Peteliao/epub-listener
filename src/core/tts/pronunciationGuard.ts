@@ -351,7 +351,9 @@ export function overlayProtectedWords(
 ): readonly string[] {
   if (!overlay) return staticWords
   const HAN = /\p{Script=Han}/u
-  const excluded = new Set(['便宜'])
+  // 「便宜」与「便宜的」都不能进保护词表：它们会落在「占便宜」的内部
+  // （占|便宜的），保护词扫描会在中间插 U+200B，把「占便宜」整词切断。
+  const excluded = new Set(['便宜', '便宜的'])
   const words = new Set(staticWords)
   for (const line of overlay.split(/\r?\n/)) {
     const trimmed = line.trim()

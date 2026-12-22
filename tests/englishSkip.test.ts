@@ -41,4 +41,15 @@ describe('shouldSkipEnglishChunk', () => {
   it('keeps English on other platforms', () => {
     expect(shouldSkipEnglishChunk(english, { ...base, ios: false })).toBe(false)
   })
+
+  it('keeps short mixed-script fragments embedded in Chinese terms', () => {
+    for (const text of ['X', 'B', 'A4', '3D', 'x', 'a4', '3d']) {
+      expect(shouldSkipEnglishChunk({ ...english, text }, base), text).toBe(false)
+    }
+  })
+
+  it('still skips full English words on a locked iOS screen', () => {
+    expect(shouldSkipEnglishChunk({ ...english, text: 'MacBook' }, base)).toBe(true)
+    expect(shouldSkipEnglishChunk({ ...english, text: 'hours' }, base)).toBe(true)
+  })
 })

@@ -87,7 +87,7 @@ describe('Matcha default frontend parity', () => {
       'cha4', 'bu4', 'duo1', '.',
     ])
     expect(cases.find((row) => row.id === 'punctuation')?.tokens).toEqual([
-      'ni2', 'hao3', ',', 'shi4', 'jie4', '!', 'zai4', 'jian4',
+      'ni2', 'hao3', ',', 'shi4', 'jie4', '!', 'zai4', 'jian4', ',',
       'ran2', 'hou4', '.', '.', '.', '.', '.', '.',
     ])
     expect(cases.find((row) => row.id === 'quotes')?.tokens).toEqual([

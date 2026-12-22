@@ -138,6 +138,8 @@ export function buildTokenStream(text, entries, tokenInventory, options = {}) {
       const resolved = resolveWorkerPhones({
         chars, index, entries, tokens: inventory, maxLength,
         coverageOnly: options.coverageOnly === true,
+        atRequestStart: options.atRequestStart !== false,
+        atSpokenStart: tokens.length === 0,
       })
       if (!resolved) {
         throw new Error(`无词典或标点规则，拒绝静默丢弃：${JSON.stringify(char)} @ ${index}`)

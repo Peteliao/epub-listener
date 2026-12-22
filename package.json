@@ -69,6 +69,9 @@
     "iterate": "node scripts/self-iterate.mjs",
     "audit:all": "node scripts/audit-all.mjs",
     "lab:integrity": "node scripts/lab-integrity.mjs",
+    "lab:pianyi": "node scripts/lab-pianyi.mjs",
+    "lab:pianyi:final": "node scripts/lab-pianyi-final.mjs",
+    "audit:ts-boundaries": "node scripts/audit-ts-boundaries.mjs",
     "audit:mixed-latin": "node scripts/audit-mixed-latin.mjs"
   },
   "dependencies": {

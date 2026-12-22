@@ -56,12 +56,38 @@ function generate(
 }
 
 describe('generateBookLexicon', () => {
+  it('never lets the per-book overlay give 便宜 a wrong reading', () => {
+    // CI gates run without a per-book overlay; the app always has one. 便宜 is
+    // in the base lexicon, so it is not an OOV candidate, but a longer compound
+    // (占小便宜 / 蹭便宜 / 占大便宜) can still be generated. Whatever lands in
+    // the overlay must keep 便=pian2 and 宜 on a trained neutral.
+    const result = generate([
+      '他这个人最爱占小便宜，一点点亏都不肯吃。',
+      '他总想白占便宜，从不肯吃亏。',
+      '徐寿辉本想讨便宜，结果反倒把自己赔了进去。',
+      '他一心想占大便宜，把银子都揽进怀里。',
+      '他嫌贵，想蹭便宜买下整批货。',
+      '这批货很便宜，买的人倒是不少。',
+      '这东西一点也不便宜。',
+      '即便便宜，也不是什么稀罕事。',
+    ])
+    const offending = result.entries.filter((entry) => {
+      const chars = Array.from(entry.word)
+      if (!chars.includes('便') || !chars.includes('宜')) return false
+      const phones = entry.reading.split(/\s+/).filter(Boolean)
+      const bian = phones[chars.indexOf('便')]
+      const yi = phones[chars.indexOf('宜')]
+      return bian !== 'pian2' || (yi !== 'yi' && yi !== 'yi2')
+    })
+    expect(offending).toEqual([])
+  })
+
   it('recovers an OOV word whose phrase reading differs from single chars', () => {
     const result = generate(['他把信纸轻轻铺开，读了起来。'], {
       curatedOverlay: curatedWithoutPukai,
     })
     expect(result.entries).toEqual([
-      { word: '铺开', reading: 'pu1 kai1', count: 1 },
+      expect.objectContaining({ word: '铺开', reading: 'pu1 kai1', count: 1 }),
     ])
     expect(result.overlay).toContain('铺开 pu1 kai1')
     expect(result.stats.entries).toBe(1)
@@ -113,7 +139,7 @@ describe('generateBookLexicon', () => {
     // er elsewhere, so the automatic overlay may pin the reading.
     const result = generate(['鱼儿。'])
     expect(result.entries).toEqual([
-      { word: '鱼儿', reading: 'yu2 er', count: 1 },
+      expect.objectContaining({ word: '鱼儿', reading: 'yu2 er', count: 1 }),
     ])
   })
 
@@ -148,7 +174,7 @@ describe('generateBookLexicon', () => {
     }
     const accepted = generate(['尽管下雨。'], synthetic)
     expect(accepted.entries).toEqual([
-      { word: '尽管', reading: 'jin2 guan3', count: 1 },
+      expect.objectContaining({ word: '尽管', reading: 'jin2 guan3', count: 1 }),
     ])
 
     // 2026-11-11 ninth round: the curated table pins 尽=jin3 (尽先), and
@@ -161,7 +187,7 @@ describe('generateBookLexicon', () => {
       curatedOverlay: '尽先 jin3 xian1',
     })
     expect(guarded.entries).toEqual([
-      { word: '尽管', reading: 'jin2 guan3', count: 1 },
+      expect.objectContaining({ word: '尽管', reading: 'jin2 guan3', count: 1 }),
     ])
   })
 
@@ -263,7 +289,7 @@ describe('generateBookLexicon', () => {
       maxEntries: 1,
     })
     expect(result.entries).toEqual([
-      { word: '银行', reading: 'yin2 hang2', count: 1 },
+      expect.objectContaining({ word: '银行', reading: 'yin2 hang2', count: 1 }),
     ])
     expect(result.stats.truncated).toBe(1)
   })
@@ -309,9 +335,9 @@ describe('2026-11-25 第十四轮：整书一/不变调候选', () => {
   it('generates yi4 before third tone, yi2 before fourth, and bu2 before fourth', () => {
     const result = generateBookLexicon(input(['一堵墙。一次。不去。']))
     expect(result.entries).toEqual(expect.arrayContaining([
-      { word: '一堵', reading: 'yi4 du3', count: 1 },
-      { word: '一次', reading: 'yi2 ci4', count: 1 },
-      { word: '不去', reading: 'bu2 qu4', count: 1 },
+      expect.objectContaining({ word: '一堵', reading: 'yi4 du3', count: 1 }),
+      expect.objectContaining({ word: '一次', reading: 'yi2 ci4', count: 1 }),
+      expect.objectContaining({ word: '不去', reading: 'bu2 qu4', count: 1 }),
     ]))
     expect(result.entries.map((entry) => entry.word)).not.toContain('一')
     expect(result.entries.map((entry) => entry.word)).not.toContain('不')
@@ -349,11 +375,45 @@ describe('2026-11-25 第十四轮：整书一/不变调候选', () => {
   })
 
   it('keeps curated readings authoritative and invalidates old caches', () => {
-    expect(BOOK_LEXICON_VERSION).toBe(8)
+    expect(BOOK_LEXICON_VERSION).toBe(9)
     const result = generateBookLexicon({
       ...input(['一次。']),
       curatedOverlay: '一次 yi1 ci4',
     })
     expect(result.entries.map((entry) => entry.word)).not.toContain('一次')
+  })
+})
+
+describe('2026-12-22 第九轮：2000 条配额分层', () => {
+  it('keeps a low-frequency polyphone proper noun over a frequent plain pair at the cap', () => {
+    const result = generateBookLexicon({
+      chunks: ['单于来了。一个。一个。一个。一个。一个。'],
+      lexiconText: ['单 dan1', '于 yu2', '一 yi1', '个 ge4'].join('\n'),
+      tokensText: ['dan1', 'chan2', 'yu2', 'yi1', 'yi2', 'ge4'].join('\n'),
+      curatedOverlay: '',
+      maxEntries: 1,
+    })
+    expect(result.entries[0]).toMatchObject({
+      word: '单于',
+      reading: 'chan2 yu2',
+      polyphonic: true,
+      properNoun: true,
+      changedBases: 1,
+    })
+    expect(result.stats.truncatedWords).toContain('一个')
+    expect(result.stats.truncatedByCategory?.polyphone).toBeGreaterThan(0)
+  })
+
+  it('caps adverbial 地 rows so they cannot crowd out polyphone proper nouns', () => {
+    const lexiconWithoutChanyu = lexiconText.replace(/^单于 chan2 yu2$/m, '')
+    const result = generate(['他剧烈地咳嗽，慢慢地说话，悄悄地靠近，急匆匆地跑了，小心翼翼地翻开，轻手轻脚地走开，单于来了。'], {
+      lexiconText: lexiconWithoutChanyu,
+      curatedOverlay: '',
+      maxEntries: 4,
+    })
+    const deWords = result.entries.filter((entry) => entry.word.endsWith('地'))
+    expect(deWords.length).toBeLessThanOrEqual(1)
+    expect(result.entries.map((entry) => entry.word)).toContain('单于')
+    expect(result.stats.truncatedByCategory?.adverbialDe).toBeGreaterThan(0)
   })
 })

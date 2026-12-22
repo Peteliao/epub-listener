@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { phoneticPhones } from './reading.mjs'
+import { dropLeadBoundaryAtStart, phoneticPhones, REQUEST_START_BOUNDARY_EXEMPT } from './reading.mjs'
 import { NON_PHONE } from './fusionRisk.mjs'
 import { sentenceCoverage, stripWordBoundaries } from './omission.mjs'
 import {
@@ -31,8 +31,8 @@ function neutralDiagnostics(tokens, neutrals) {
   return { phones, untrained: phones.filter((item) => !item.trained) }
 }
 
-export function planTokenStream(text, assets, word = '') {
-  const stream = buildTokenStream(text, assets.effective, assets.tokens, { allowNativeManagedText: true })
+export function planTokenStream(text, assets, word = '', { atRequestStart = true } = {}) {
+  const stream = buildTokenStream(text, assets.effective, assets.tokens, { allowNativeManagedText: true, atRequestStart })
   const coverage = sentenceCoverage(stream, text)
   const range = stream.ranges.find((item) => item.word === word) ?? null
   const phones = range
@@ -53,12 +53,12 @@ export function planTargetGroup(text, word, assets) {
   const directIndex = parts.findIndex((part) => part.replaceAll(WORD_BOUNDARY, '').includes(word))
   if (directIndex >= 0) {
     return {
-      stream: planTokenStream(parts[directIndex], assets, word), text: parts[directIndex],
+      stream: planTokenStream(parts[directIndex], assets, word, { atRequestStart: directIndex === 0 }), text: parts[directIndex],
       seamlessPartIndex: directIndex, targetSpansSeam: false, seamlessParts: parts,
     }
   }
   const combinedText = parts.join('')
-  const streams = parts.map((part) => planTokenStream(part, assets))
+  const streams = parts.map((part, index) => planTokenStream(part, assets, '', { atRequestStart: index === 0 }))
   const tokens = []
   const ranges = []
   const omitted = []
@@ -112,7 +112,7 @@ export function planUtteranceReset(text, word, assets) {
   const targetIndex = parts.findIndex((part) => part.replaceAll(WORD_BOUNDARY, '').includes(word))
   const streams = parts.map((part, index) => {
     try {
-      return planTokenStream(part, assets, index === targetIndex ? word : '')
+      return planTokenStream(part, assets, index === targetIndex ? word : '', { atRequestStart: index === 0 })
     } catch (error) {
       if (error instanceof Error && error.message === '空 token 流') return null
       throw error
@@ -176,7 +176,13 @@ export function locateFamilyTarget(part, occurrence, c, assets) {
   const charPhones = new Map()
   for (const range of stream.ranges) {
     if (!assets.effective.has(range.word)) continue
-    const rawTokens = String(assets.effective.get(range.word)).split(/\s+/).filter(Boolean)
+    // 句首的词首静音边界按规则不再注入，词典行与实际 token 流因此可能差一个边界；
+    // 比对前用同一条规则对齐：该词是 token 流里第一个发声的词（range.start === 0，
+    // 句首 OOV 标点 / U+200B 不产生 token），否则「一致」检查会把合法结果判成不一致。
+    const rawTokens = dropLeadBoundaryAtStart(
+      String(assets.effective.get(range.word)).split(/\s+/).filter(Boolean),
+      range.start === 0 && REQUEST_START_BOUNDARY_EXEMPT.has(range.word),
+    )
     const rangeTokens = stream.tokens.slice(range.start, range.end)
     if (JSON.stringify(rawTokens) !== JSON.stringify(rangeTokens)) {
       return { ok: false, reason: `${range.word} token 与词典读音不一致` }

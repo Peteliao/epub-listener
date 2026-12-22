@@ -10,7 +10,7 @@
 // This module is pure (no WASM, no file IO) so the whole discovery stage can be
 // unit-tested and run in CI. Measurement/application live in
 // scripts/auto-pronunciation-loop.mjs.
-import { BOUNDARY_PHONE, maxWordLength, phoneticPhones, tokenizeSpans } from './reading.mjs'
+import { BOUNDARY_PHONE, dropLeadBoundaryAtStart, maxWordLength, phoneticPhones, REQUEST_START_BOUNDARY_EXEMPT, tokenizeSpans } from './reading.mjs'
 
 // Longest-first: zh/ch/sh must be tried before z/c/s.
 const INITIALS = [
@@ -172,7 +172,7 @@ export function contextWindow(sentence, word, radius = 10) {
 }
 
 /** Mirrors the Matcha front end: lexicon lookup -> one flat token sequence. */
-export function sentenceTokens(sentence, effective, maxLength) {
+export function sentenceTokens(sentence, effective, maxLength, { atRequestStart = true } = {}) {
   const spans = tokenizeSpans(sentence, effective, maxLength)
   const tokens = []
   const ranges = []
@@ -180,7 +180,14 @@ export function sentenceTokens(sentence, effective, maxLength) {
     const start = tokens.length
     const reading = effective.get(span.word)
     if (reading) {
-      for (const phone of reading.split(/\s+/)) if (phone) tokens.push(phone)
+      // Request start = no spoken token emitted yet (leading OOV punctuation or
+      // U+200B does not count), mirroring the worker's tokens.length === 0 rule.
+      const phones = dropLeadBoundaryAtStart(
+        reading.split(/\s+/).filter(Boolean),
+        atRequestStart !== false && tokens.length === 0
+          && REQUEST_START_BOUNDARY_EXEMPT.has(span.word),
+      )
+      for (const phone of phones) tokens.push(phone)
     } else if (PUNCT[span.word]) {
       tokens.push(PUNCT[span.word])
     }

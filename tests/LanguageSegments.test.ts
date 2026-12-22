@@ -72,4 +72,22 @@ describe('splitLanguageSegments', () => {
     ])
     expect(splitLanguageSegments('Ⅳ')).toEqual([{ text: 'Ⅳ', lang: 'zh' }])
   })
+
+  it('keeps mixed-script terms split but leaves the short fragment speakable', () => {
+    expect(splitLanguageSegments('他去做X光检查。')).toEqual([
+      { text: '他去做', lang: 'zh' },
+      { text: 'X', lang: 'en' },
+      { text: '光检查。', lang: 'zh' },
+    ])
+    expect(splitLanguageSegments('这是一款A4纸。')).toEqual([
+      { text: '这是一款', lang: 'zh' },
+      { text: 'A4', lang: 'en' },
+      { text: '纸。', lang: 'zh' },
+    ])
+    expect(splitLanguageSegments('他爱看3D电影。')).toEqual([
+      { text: '他爱看', lang: 'zh' },
+      { text: '3D', lang: 'en' },
+      { text: '电影。', lang: 'zh' },
+    ])
+  })
 })
