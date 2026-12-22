@@ -21,11 +21,15 @@ export interface MediaSinkHandlers {
   onInterrupt?: () => void
   /** Media position of the active clip, used to track sentences in a batch. */
   onProgress?: (seconds: number) => void
+  /** Auto-start was refused before real playback; never report it as started. */
+  onBlocked?: () => void
 }
 
 export interface MediaPlaybackOptions {
   /** Playback speed with pitch preservation; 1 keeps the clip untouched. */
   rate?: number
+  /** Only report onStart once the element really advances. */
+  awaitStart?: boolean
 }
 
 export interface MediaSinkPosition {
@@ -69,6 +73,8 @@ interface PlaybackSession {
   settled: boolean
   started: boolean
   startLogged: boolean
+  deferStart: boolean
+  startReported: boolean
   requestedAt: number
   interrupted: boolean
   interrupts: number
@@ -135,6 +141,77 @@ export function createKeepAliveSamples(
       Math.abs(value) < floor ? (value < 0 ? -floor : floor) : value
   }
   return samples
+}
+
+interface NavigationMedia {
+  element: HTMLAudioElement
+  url: string
+  timer: number | null
+}
+
+let navigationMedia: NavigationMedia | null = null
+
+function disposeNavigationMedia(): void {
+  const shared = navigationMedia
+  if (!shared) return
+  navigationMedia = null
+  if (shared.timer !== null) window.clearTimeout(shared.timer)
+  try {
+    shared.element.pause()
+    shared.element.removeAttribute('src')
+    shared.element.load()
+  } catch {
+    // Best-effort cleanup of a priming element that was never adopted.
+  }
+  shared.element.remove()
+  URL.revokeObjectURL(shared.url)
+}
+
+function takeNavigationMediaElement(): HTMLAudioElement | null {
+  const shared = navigationMedia
+  if (!shared) return null
+  navigationMedia = null
+  if (shared.timer !== null) window.clearTimeout(shared.timer)
+  const url = shared.url
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000)
+  return shared.element
+}
+
+/**
+ * Must run synchronously in the paste/continue click. Creates a short silent
+ * media gesture that the reader's own sink adopts on the next screen.
+ */
+export function primeMediaForNavigation(): void {
+  if (typeof document === 'undefined' || typeof Audio === 'undefined') return
+  if (navigationMedia && document.body.contains(navigationMedia.element)) {
+    void navigationMedia.element.play().catch(() => undefined)
+    return
+  }
+  try {
+    const rate = 22050
+    const url = URL.createObjectURL(
+      encodeWavBlob(new Float32Array(Math.round(rate * 0.08)), rate),
+    )
+    const element = document.createElement('audio')
+    element.preload = 'auto'
+    element.setAttribute('playsinline', '')
+    element.setAttribute('webkit-playsinline', '')
+    element.setAttribute('aria-hidden', 'true')
+    element.tabIndex = -1
+    element.style.cssText =
+      'position:fixed;left:-2px;bottom:-2px;width:1px;height:1px;pointer-events:none;'
+    element.src = url
+    document.body.appendChild(element)
+    void element.play().catch(() => undefined)
+    const timer = window.setTimeout(disposeNavigationMedia, 12000)
+    navigationMedia = { element, url, timer }
+  } catch {
+    // Navigation still works when a browser does not permit eager priming.
+  }
+}
+
+export function cancelNavigationMedia(): void {
+  disposeNavigationMedia()
 }
 
 /**
@@ -275,13 +352,13 @@ export class MediaAudioSink {
     try {
       url = this.clipUrl(buffer)
     } catch (error) {
-      this.markFallback(error)
-      handlers.onError?.('媒体播放通道出错，已切换到备用通道。')
+      if (options?.awaitStart) handlers.onBlocked?.()
+      else handlers.onError?.('媒体播放通道出错，已切换到备用通道。')
       return true
     }
     this.silenceRate = buffer.sampleRate || this.silenceRate
 
-    const session = this.begin('speech', url, handlers)
+    const session = this.begin('speech', url, handlers, options?.awaitStart === true)
     this.state = 'playing'
 
     try {
@@ -289,8 +366,12 @@ export class MediaAudioSink {
       this.applyRate(element, options?.rate)
       element.src = url
       this.play(session, element)
-      handlers.onStart?.()
-      this.armProbe(session, element)
+      if (session.deferStart) {
+        this.armProbe(session, element)
+      } else {
+        handlers.onStart?.()
+        this.armProbe(session, element)
+      }
     } catch (error) {
       this.fail(session, error)
     }
@@ -521,6 +602,12 @@ export class MediaAudioSink {
 
   private ensureElement(): HTMLAudioElement | null {
     if (this.element) return this.element
+    const adopted = takeNavigationMediaElement()
+    if (adopted) {
+      adopted.addEventListener('timeupdate', this.handleTimeUpdate)
+      this.element = adopted
+      return adopted
+    }
     if (typeof document === 'undefined' || typeof Audio === 'undefined') {
       this.mode = 'webaudio'
       return null
@@ -551,6 +638,7 @@ export class MediaAudioSink {
     kind: PlaybackKind,
     url: string,
     handlers: MediaSinkHandlers | null,
+    deferStart = false,
   ): PlaybackSession {
     const previous = this.session
     if (kind !== 'keepalive') this.clearKeepAliveRetry()
@@ -569,6 +657,8 @@ export class MediaAudioSink {
       settled: false,
       started: false,
       startLogged: false,
+      deferStart,
+      startReported: false,
       requestedAt: Date.now(),
       interrupted: false,
       interrupts: 0,
@@ -618,6 +708,10 @@ export class MediaAudioSink {
           duration: Number.isFinite(element.duration) ? element.duration : null,
           readyState: element.readyState,
         })
+        if (session.deferStart && !session.startReported) {
+          this.blockStart(session, error)
+          return
+        }
         if (keepPosition) this.reportInterrupt(session)
         else if (
           isDocumentHidden() &&
@@ -751,6 +845,10 @@ export class MediaAudioSink {
     if (session.startLogged) return
     session.startLogged = true
     session.started = true
+    if (session.deferStart && !session.startReported) {
+      session.startReported = true
+      session.handlers?.onStart?.()
+    }
     if (session.kind === 'keepalive') {
       this.keepAliveRetries = 0
       this.clearKeepAliveRetry()
@@ -842,8 +940,32 @@ export class MediaAudioSink {
     }
   }
 
+  private blockStart(session: PlaybackSession, error: unknown): void {
+    if (session.settled || this.session !== session) return
+    const failure = describeFailure(error)
+    const scene = this.scene(session)
+    this.clearProbe()
+    session.settled = true
+    this.detachTerminalEvents(session)
+    this.session = null
+    this.state = 'idle'
+    this.clearKeepAliveRetry()
+    this.lastError = failure.message || '自动播放未获允许。'
+    this.pauseElement()
+    flightRecorder.record('sink:autostart-blocked', {
+      ...scene,
+      error: failure.name,
+      message: failure.message,
+    })
+    session.handlers?.onBlocked?.()
+  }
+
   private fail(session: PlaybackSession, error: unknown): void {
     if (session.settled || this.session !== session) return
+    if (session.deferStart && !session.startReported) {
+      this.blockStart(session, error)
+      return
+    }
 
     const scene = this.scene(session)
     const failure = describeFailure(error)

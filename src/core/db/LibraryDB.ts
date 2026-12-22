@@ -80,9 +80,26 @@ function toSummary(book: StoredBook): BookSummary {
   return summary
 }
 
-export async function listBooks(): Promise<BookSummary[]> {
+export const QUICK_LISTEN_ID = 'quick-listen'
+const QUICK_LISTEN_STORES = [
+  'books',
+  'progress',
+  'bookLexicons',
+  'covers',
+  'pronunciationReports',
+] as const
+
+export interface ListBooksOptions {
+  /** Unfiltered when explicitly true, useful for the dedicated quick-listen strip. */
+  includeQuickListen?: boolean
+}
+
+export async function listBooks(options: ListBooksOptions = {}): Promise<BookSummary[]> {
   const db = await getDatabase()
-  const books = await db.getAll('books')
+  const books =
+    options.includeQuickListen === false
+      ? (await db.getAll('books')).filter((book) => book.source !== 'clipboard')
+      : await db.getAll('books')
   return books
     .map(toSummary)
     .sort(
@@ -100,7 +117,7 @@ export async function findBookByFile(
   fileName: string,
   size: number,
 ): Promise<BookSummary | undefined> {
-  const books = await listBooks()
+  const books = await listBooks({ includeQuickListen: false })
   return books.find((book) => book.fileName === fileName && book.size === size)
 }
 
@@ -129,6 +146,72 @@ export async function removeBook(id: string): Promise<void> {
     transaction.objectStore('covers').delete(id),
     transaction.done,
   ])
+}
+
+export interface ReplaceQuickListenResult {
+  replaced: boolean
+  reused: boolean
+  book: StoredBook | null
+}
+
+function sameBookBody(left: ArrayBuffer, right: ArrayBuffer): boolean {
+  if (left.byteLength !== right.byteLength) return false
+  const a = new Uint8Array(left)
+  const b = new Uint8Array(right)
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false
+  return true
+}
+
+/**
+ * One readwrite transaction: old progress, cover, lexicon and reports go
+ * before a new slot is written. Only the exact same clipboard body reuses it.
+ */
+export async function replaceQuickListen(
+  book: StoredBook | null,
+  options: { keepIfContentKey?: string } = {},
+): Promise<ReplaceQuickListenResult> {
+  const db = await getDatabase()
+  const tx = db.transaction(QUICK_LISTEN_STORES, 'readwrite')
+  const store = tx.objectStore('books')
+  const progress = tx.objectStore('progress')
+  const lexicons = tx.objectStore('bookLexicons')
+  const covers = tx.objectStore('covers')
+  const reports = tx.objectStore('pronunciationReports')
+  const [old, reportSnapshot] = await Promise.all([
+    store.get(QUICK_LISTEN_ID),
+    reports.getAll(),
+  ])
+  if (
+    old?.source === 'clipboard' &&
+    options.keepIfContentKey &&
+    old.contentKey === options.keepIfContentKey &&
+    (!book || sameBookBody(old.file, book.file))
+  ) {
+    await tx.done
+    return { replaced: false, reused: true, book: old }
+  }
+
+  // Queue every write before awaiting again. This keeps the transaction active
+  // even in older Safari builds, and deletes precede the replacement put.
+  for (const id of reportIdsForBook(reportSnapshot, QUICK_LISTEN_ID)) {
+    reports.delete(id)
+  }
+  progress.delete(QUICK_LISTEN_ID)
+  lexicons.delete(QUICK_LISTEN_ID)
+  covers.delete(QUICK_LISTEN_ID)
+  store.delete(QUICK_LISTEN_ID)
+  let stored: StoredBook | null = null
+  if (book) {
+    stored = { ...book, id: QUICK_LISTEN_ID, source: 'clipboard' }
+    store.put(stored)
+  }
+  await tx.done
+  return { replaced: Boolean(old), reused: false, book: stored }
+}
+
+export async function clearQuickListen(id = QUICK_LISTEN_ID): Promise<boolean> {
+  if (id !== QUICK_LISTEN_ID) return false
+  return (await replaceQuickListen(null)).replaced
 }
 
 export async function getBookCover(id: string): Promise<Blob | null | undefined> {

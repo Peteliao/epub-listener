@@ -178,14 +178,25 @@ function unsupportedMessage(fileName: string): string {
   return '暂不支持这种格式，可导入 EPUB、FB2、MOBI、AZW3 或 TXT。'
 }
 
-async function storeBook(book: StoredBook): Promise<void> {
+export function libraryWriteError(error: unknown): Error {
+  const detail = error as { name?: unknown; code?: unknown } | null
+  if (
+    detail &&
+    (detail.name === 'QuotaExceededError' ||
+      detail.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      detail.code === 22 ||
+      detail.code === 1014)
+  ) {
+    return new Error('浏览器存储空间不足，无法保存这本书。')
+  }
+  return new Error('无法写入本地书架，请检查浏览器的存储权限。')
+}
+
+export async function storeBook(book: StoredBook): Promise<void> {
   try {
     await saveBook(book)
   } catch (error) {
-    if (error instanceof DOMException && error.name === 'QuotaExceededError') {
-      throw new Error('浏览器存储空间不足，无法保存这本书。')
-    }
-    throw new Error('无法写入本地书架，请检查浏览器的存储权限。')
+    throw libraryWriteError(error)
   }
 }
 

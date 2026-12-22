@@ -148,6 +148,7 @@ function batchHandlers(reader: ReturnType<typeof batchFixture>) {
     onEnd: () => void
     onError: (message: string) => void
     onInterrupt: () => void
+    onBlocked: () => void
   }
 }
 
@@ -740,5 +741,97 @@ describe('ReaderController iOS silent-switch hint', () => {
     const reader = fixture()
     reader.notifyIosSilentSwitch()
     expect(reader.options.onToast).not.toHaveBeenCalled()
+  })
+})
+
+describe('ReaderController automatic quick-listen start', () => {
+  function autoFixture() {
+    const reader = batchFixture()
+    Object.assign(reader, {
+      autoStart: true,
+      isPlaying: false,
+      isLoading: true,
+      sentenceCount: 1,
+      sentenceIndex: 0,
+      sentenceEndIndex: 0,
+      chapters: [],
+      sentenceGapTimer: null,
+      chunkGapTimer: null,
+      sentenceGapActive: false,
+      interruptResumeTimer: null,
+      mediaSession: { update: vi.fn(), clear: vi.fn() },
+      wakeLock: { setEnabled: vi.fn(), destroy: vi.fn() },
+    })
+    Object.assign(reader.aiSpeech, {
+      cancel: vi.fn(),
+      release: vi.fn(),
+      stopGap: vi.fn(),
+      unlock: vi.fn(),
+    })
+    delete (reader as any).fallbackFromAi
+    reader.options.onAutoPlayBlocked = vi.fn()
+    reader.options.onState = vi.fn()
+    return reader
+  }
+
+  it('keeps the first sentence and emits no toast when fallback is refused during auto start', () => {
+    const reader = autoFixture()
+    reader.fallbackFromAi('浏览器阻止了播放')
+    expect(reader.isPlaying).toBe(false)
+    expect(reader.isLoading).toBe(false)
+    expect(reader.autoStart).toBe(false)
+    expect(reader.sentenceIndex).toBe(0)
+    expect(reader.options.onAutoPlayBlocked).toHaveBeenCalledTimes(1)
+    expect(reader.options.onToast).not.toHaveBeenCalled()
+    expect(reader.speech.cancel).toHaveBeenCalled()
+    expect(reader.aiSpeech.cancel).toHaveBeenCalled()
+  })
+
+  it('quiets a blocked batch start and clears autoStart on a real onStart', () => {
+    const blocked = autoFixture()
+    const built = {
+      buffer: { clips: [] },
+      segments: [{ startSec: 0, endSec: 1 }],
+      durationSec: 1,
+      playbackRate: 1,
+    }
+    blocked.playBatch(built, [0], 'zh', blocked.playbackGeneration)
+    expect(blocked.aiSpeech.playBatch.mock.calls[0]![3]).toBe(true)
+    batchHandlers(blocked).onBlocked()
+    expect(blocked.isPlaying).toBe(false)
+    expect(blocked.options.onAutoPlayBlocked).toHaveBeenCalledTimes(1)
+    expect(blocked.options.onToast).not.toHaveBeenCalled()
+
+    const started = autoFixture()
+    started.isPlaying = true
+    started.playBatch(built, [0], 'zh', started.playbackGeneration)
+    const handlers = batchHandlers(started)
+    handlers.onStart()
+    expect(started.autoStart).toBe(false)
+    expect(started.isLoading).toBe(false)
+    expect(started.isPlaying).toBe(true)
+    expect(started.options.onAutoPlayBlocked).not.toHaveBeenCalled()
+  })
+
+  it('keeps normal error handling when playback was started manually', () => {
+    const reader = autoFixture()
+    reader.autoStart = false
+    reader.isPlaying = true
+    reader.sentenceCount = 1
+    reader.units = [{
+      start: 0,
+      end: 0,
+      text: '第一句。',
+      speechText: '第一句。',
+      paragraphEnd: true,
+      dialogue: false,
+      terminal: 'statement',
+    }]
+    reader.speakCurrent = vi.fn()
+    reader.fallbackFromAi('离线音色启动失败。')
+
+    expect(reader.options.onToast).toHaveBeenCalledWith('离线音色启动失败。已切换为系统语音。')
+    expect(reader.options.onAutoPlayBlocked).not.toHaveBeenCalled()
+    expect(reader.speakCurrent).toHaveBeenCalledTimes(1)
   })
 })

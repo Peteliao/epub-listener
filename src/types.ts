@@ -104,7 +104,9 @@ export interface StoredBook {
   addedAt: number
   lastOpenedAt: number | null
   chapterCount: number
-  source: 'local' | 'sample'
+  source: 'local' | 'sample' | 'clipboard'
+  /** Stable fingerprint of the raw quick-listen text; absent on normal books. */
+  contentKey?: string
   file: ArrayBuffer
 }
 

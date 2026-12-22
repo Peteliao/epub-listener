@@ -123,6 +123,7 @@ export class WebSpeechDriver {
    * unlock survives synth.cancel(); warming again on every resume would only
    * restart the speech session right as the AI clip begins to play.
    */
+  /** Best-effort gesture warmup before a short navigation. Never waits for playback. */
   unlock(): void {
     if (!this.synth || this.warmup || this.unlockedOnce) return
     try {
@@ -209,8 +210,13 @@ export class WebSpeechDriver {
       return
     }
 
-    this.cancel()
-    const generation = this.generation
+    const warming = this.warmup
+    // Reuse a successful gesture warmup; otherwise cancellation can consume
+    // that gesture only a short time after navigation or a popup dismissal.
+    if (!warming || !this.unlockedOnce || warming.volume !== 0) {
+      this.cancel()
+    }
+    const generation = ++this.generation
     const utterance = new SpeechSynthesisUtterance(options.text)
     const rate = Math.min(2, Math.max(0.5, options.rate))
     utterance.rate = rate
@@ -240,20 +246,21 @@ export class WebSpeechDriver {
 
     utterance.onstart = () => {
       if (generation !== this.generation) return
+      if (warming?.volume === 0) this.clearWarmup()
       handlers.onStart?.()
     }
 
     utterance.onend = () => {
       if (generation !== this.generation) return
       cleanup()
-      this.utterance = null
+      if (this.utterance === utterance) this.utterance = null
       handlers.onEnd?.()
     }
 
     utterance.onerror = (event) => {
       if (generation !== this.generation) return
       cleanup()
-      this.utterance = null
+      if (this.utterance === utterance) this.utterance = null
       if (event.error === 'not-allowed') this.unlockedOnce = false
       if (event.error === 'canceled' || event.error === 'interrupted') return
       handlers.onError?.(errorMessage(event.error))
@@ -268,7 +275,7 @@ export class WebSpeechDriver {
         this.synth!.speak(utterance)
       } catch {
         cleanup()
-        this.utterance = null
+        if (this.utterance === utterance) this.utterance = null
         handlers.onError?.('系统语音启动失败，请稍后重试。')
         return
       }
@@ -382,4 +389,13 @@ export class WebSpeechDriver {
     for (const listener of this.voiceListeners) listener(chinese)
     this.refreshEnglishVoices()
   }
+}
+
+let navigationSpeech: WebSpeechDriver | null = null
+
+/** Best-effort speech unlock for the click that navigates to quick-listen. */
+export function primeSpeechForNavigation(): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+  if (!navigationSpeech) navigationSpeech = new WebSpeechDriver()
+  navigationSpeech.unlock()
 }

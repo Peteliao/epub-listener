@@ -43,6 +43,8 @@ export interface SherpaSynthesisOptions {
 
 export interface SherpaSpeakOptions extends SherpaSynthesisOptions {
   nextChunks?: SherpaSynthesisOptions[]
+  /** Automatic start must wait for a real onStart and quiet-block on refusal. */
+  awaitStart?: boolean
 }
 
 export interface SherpaSpeakHandlers {
@@ -53,6 +55,8 @@ export interface SherpaSpeakHandlers {
   onProgress?: (seconds: number) => void
   /** iOS suspended or paused the element without ending the clip. */
   onInterrupt?: () => void
+  /** Automatic playback was refused before any real start. */
+  onBlocked?: () => void
 }
 
 export interface SherpaReadyInfo {
@@ -605,13 +609,14 @@ export class SherpaDriver {
     buffer: AudioBuffer,
     handlers: SherpaSpeakHandlers,
     playbackRate: number,
+    awaitStart = false,
   ): void {
     this.generation += 1
     const generation = this.generation
     this.activeLang = null
     this.stopSource()
     this.sink.prepareSpeech()
-    this.playThroughSink(buffer, generation, handlers, playbackRate)
+    this.playThroughSink(buffer, generation, handlers, playbackRate, awaitStart)
   }
 
   /**
@@ -1323,7 +1328,7 @@ export class SherpaDriver {
         sinkState: this.sink.diagnostics.state,
       })
       // Stay synchronous inside the previous clip's ended handler on iOS.
-      this.playBuffer(cached, generation, handlers, options.rate, engine)
+      this.playBuffer(cached, generation, handlers, options.rate, engine, options.awaitStart === true)
       this.prefetchAll(plan)
       return
     }
@@ -1335,7 +1340,7 @@ export class SherpaDriver {
       sinkState: this.sink.diagnostics.state,
       chars: countSpeakableChars(options.text),
     })
-    void this.synthesizeAndPlay(request, options.rate, plan, handlers)
+    void this.synthesizeAndPlay(request, options.rate, plan, handlers, options.awaitStart === true)
   }
 
   private async synthesizeAndPlay(
@@ -1343,6 +1348,7 @@ export class SherpaDriver {
     rate: number,
     plan: PrefetchPlan,
     handlers: SherpaSpeakHandlers,
+    awaitStart = false,
   ): Promise<void> {
     const { generation } = plan
     const waitStart = Date.now()
@@ -1380,7 +1386,7 @@ export class SherpaDriver {
         sinkMode: after.mode,
         sinkState: after.state,
       })
-      this.playBuffer(buffer, generation, handlers, rate, request.engine)
+      this.playBuffer(buffer, generation, handlers, rate, request.engine, awaitStart)
       this.prefetchAll(plan)
     } catch (error) {
       if (generation !== this.generation) return
@@ -1407,9 +1413,10 @@ export class SherpaDriver {
     handlers: SherpaSpeakHandlers,
     rate: number,
     engine: AiEngine,
+    awaitStart = false,
   ): void {
     const playbackRate = engine === 'hojo' ? rate : 1
-    this.playThroughSink(buffer, generation, handlers, playbackRate)
+    this.playThroughSink(buffer, generation, handlers, playbackRate, awaitStart)
   }
 
   private playThroughSink(
@@ -1417,6 +1424,7 @@ export class SherpaDriver {
     generation: number,
     handlers: SherpaSpeakHandlers,
     playbackRate: number,
+    awaitStart = false,
   ): void {
     const started = this.sink.playBuffer(
       buffer,
@@ -1433,6 +1441,10 @@ export class SherpaDriver {
           if (generation !== this.generation) return
           this.playViaWebAudio(buffer, generation, handlers, playbackRate)
         },
+        onBlocked: () => {
+          if (generation !== this.generation) return
+          handlers.onBlocked?.()
+        },
         onProgress: (seconds) => {
           if (generation !== this.generation) return
           handlers.onProgress?.(seconds)
@@ -1442,7 +1454,7 @@ export class SherpaDriver {
           handlers.onInterrupt?.()
         },
       },
-      { rate: playbackRate },
+      awaitStart ? { rate: playbackRate, awaitStart: true } : { rate: playbackRate },
     )
     if (!started) {
       this.playViaWebAudio(buffer, generation, handlers, playbackRate)

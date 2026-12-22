@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   MediaAudioSink,
+  START_PROBE_MS,
+  cancelNavigationMedia,
   createKeepAliveSamples,
+  primeMediaForNavigation,
 } from '../src/core/tts/MediaAudioSink'
 
 let urlSeq = 0
@@ -841,5 +844,97 @@ describe('MediaAudioSink', () => {
     sink.playGap(210, () => {})
     expect((URL.createObjectURL as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(first + 1)
     sink.stop()
+  })
+
+  it('waits for real playback before reporting an automatic onStart', () => {
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    sink.prepareSpeech()
+    const onStart = vi.fn()
+    const onBlocked = vi.fn()
+    const onError = vi.fn()
+    expect(
+      sink.playBuffer(
+        fakeBuffer(),
+        { onStart, onBlocked, onError },
+        { awaitStart: true },
+      ),
+    ).toBe(true)
+
+    expect(onStart).not.toHaveBeenCalled()
+    expect(onBlocked).not.toHaveBeenCalled()
+    startClip(element())
+    expect(onStart).toHaveBeenCalledTimes(1)
+    expect(onBlocked).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    sink.release()
+  })
+
+  it('quietly reports a NotAllowedError auto-start without onStart, fallback or retry', async () => {
+    vi.useFakeTimers()
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    sink.prepareSpeech()
+    const onStart = vi.fn()
+    const onBlocked = vi.fn()
+    const onError = vi.fn()
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValueOnce(
+      new DOMException('play blocked', 'NotAllowedError'),
+    )
+
+    sink.playBuffer(
+      fakeBuffer(),
+      { onStart, onBlocked, onError },
+      { awaitStart: true },
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(onStart).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(onBlocked).toHaveBeenCalledTimes(1)
+    expect(sink.diagnostics).toMatchObject({
+      mode: 'media',
+      state: 'idle',
+    })
+    const calls = vi.mocked(HTMLMediaElement.prototype.play).mock.calls.length
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(calls)
+    sink.release()
+  })
+
+  it('quietly blocks an automatic start that never actually advances', async () => {
+    vi.useFakeTimers()
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    sink.prepareSpeech()
+    const onStart = vi.fn()
+    const onBlocked = vi.fn()
+    const onError = vi.fn()
+
+    sink.playBuffer(
+      fakeBuffer(),
+      { onStart, onBlocked, onError },
+      { awaitStart: true },
+    )
+    await vi.advanceTimersByTimeAsync(START_PROBE_MS * 3)
+
+    expect(onStart).not.toHaveBeenCalled()
+    expect(onError).not.toHaveBeenCalled()
+    expect(onBlocked).toHaveBeenCalledTimes(1)
+    expect(sink.diagnostics.state).toBe('idle')
+    sink.release()
+  })
+
+  it('adopts the gesture-primed navigation element instead of creating a second one', () => {
+    primeMediaForNavigation()
+    const primed = element()
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    expect(document.querySelectorAll('audio')).toHaveLength(1)
+    expect(element()).toBe(primed)
+    sink.release()
+    expect(document.querySelector('audio')).toBeNull()
+    cancelNavigationMedia()
   })
 })

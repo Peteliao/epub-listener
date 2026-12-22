@@ -132,6 +132,8 @@ export interface ReaderControllerOptions {
   onBookLexiconStatus?: (status: BookLexiconStatus) => void
   onExternalLink?: (url: string) => void
   onContentTap?: () => void
+  /** Automatic start was refused; keep the first sentence ready without a toast. */
+  onAutoPlayBlocked?: () => void
 }
 
 export interface ReaderDiagnostics {
@@ -196,6 +198,7 @@ export class ReaderController {
   private chapters: ChapterInfo[] = []
   private settings: ReaderSettings
   private isPlaying = false
+  private autoStart = false
   private isLoading = false
   private chapterLoading = false
   private initialized = false
@@ -944,8 +947,9 @@ export class ReaderController {
     }
   }
 
-  play(): void {
+  play(options?: { autoStart?: boolean }): void {
     if (this.destroyed || !this.initialized || this.isPlaying) return
+    this.autoStart = options?.autoStart === true
 
     if (!this.canSpeak) {
       this.options.onToast('当前浏览器不支持语音朗读，请更换浏览器。')
@@ -1036,6 +1040,7 @@ export class ReaderController {
   pause(): void {
     if (this.destroyed) return
     this.isPlaying = false
+    this.autoStart = false
     this.playbackGeneration += 1
     this.clearSentenceGap()
     this.clearChunkGap()
@@ -1355,6 +1360,12 @@ export class ReaderController {
       this.displayInFlight = false
       this.chapterLoading = false
       if (error instanceof Error && error.name === 'AbortError') return false
+      if (this.autoStart) {
+        this.aiSpeech.cancel()
+        this.chapterLoading = false
+        this.blockAutoPlay()
+        return false
+      }
 
       this.aiSpeech.cancel()
       this.isPlaying = false
@@ -1873,6 +1884,10 @@ export class ReaderController {
       this.playBatch(built, positions, lang, generation)
     } catch (error) {
       if (!current()) return
+      if (this.autoStart) {
+        this.blockAutoPlay()
+        return
+      }
       const failure = describeFailure(error)
       flightRecorder.record('batch:failed', {
         error: failure.name,
@@ -1903,6 +1918,7 @@ export class ReaderController {
       {
         onStart: () => {
           if (generation !== this.playbackGeneration || !this.isPlaying) return
+          this.autoStart = false
           this.noteAiSpeed(lang)
           this.isLoading = false
           this.emitState()
@@ -1912,11 +1928,21 @@ export class ReaderController {
         onError: (message) => {
           if (generation !== this.playbackGeneration) return
           this.batch = null
+          if (this.autoStart) {
+            this.blockAutoPlay()
+            return
+          }
           this.fallbackFromAi(message)
+        },
+        onBlocked: () => {
+          if (generation !== this.playbackGeneration) return
+          if (this.autoStart) this.blockAutoPlay()
+          else this.fallbackFromAi('离线音色启动失败')
         },
         onInterrupt: () => this.handlePlaybackInterrupt(generation),
       },
       built.playbackRate,
+      this.autoStart,
     )
 
     this.prefetchBatchAfter(positions[positions.length - 1]! + 1, lang)
@@ -1981,6 +2007,10 @@ export class ReaderController {
   private handlePlaybackInterrupt(generation: number): void {
     if (this.destroyed || !this.isPlaying) return
     if (generation !== this.playbackGeneration) return
+    if (this.autoStart) {
+      this.blockAutoPlay()
+      return
+    }
     // iOS can emit several pause events while a new src is still loading.
     // A synchronous resume per event burns MAX_INTERRUPTS inside milliseconds;
     // coalesce them and resume asynchronously with a short backoff instead.
@@ -2317,6 +2347,7 @@ export class ReaderController {
       const advance = () => this.runSpeechPlan(plan, index + 1, generation)
       const onStart = () => {
         if (generation !== this.playbackGeneration || !this.isPlaying) return
+        this.autoStart = false
         if (chunk.engine === 'ai') this.noteAiSpeed(chunk.lang)
         this.isLoading = false
         this.emitState()
@@ -2327,6 +2358,7 @@ export class ReaderController {
           {
             ...this.aiRequest(chunk),
             nextChunks: chunk.nextChunks.map((next) => this.aiRequest(next)),
+            awaitStart: this.autoStart,
           },
           {
             onStart,
@@ -2347,7 +2379,13 @@ export class ReaderController {
             },
             onError: (message) => {
               if (generation !== this.playbackGeneration) return
-              this.fallbackFromAi(message)
+              if (this.autoStart) this.blockAutoPlay()
+              else this.fallbackFromAi(message)
+            },
+            onBlocked: () => {
+              if (generation !== this.playbackGeneration) return
+              if (this.autoStart) this.blockAutoPlay()
+              else this.fallbackFromAi('离线音色启动失败')
             },
             onInterrupt: () => this.handlePlaybackInterrupt(generation),
           },
@@ -2391,7 +2429,8 @@ export class ReaderController {
           },
           onError: (message) => {
             if (generation !== this.playbackGeneration) return
-            this.stopForError(message)
+            if (this.autoStart) this.blockAutoPlay()
+            else this.stopForError(message)
           },
         },
       )
@@ -2410,6 +2449,10 @@ export class ReaderController {
   }
 
   private stopForError(message: string): void {
+    if (this.autoStart) {
+      this.blockAutoPlay()
+      return
+    }
     this.clearSentenceGap()
     this.clearChunkGap()
     this.resetActivePlan()
@@ -2738,8 +2781,43 @@ export class ReaderController {
     this.englishAiFallback = false
   }
 
+  private blockAutoPlay(): void {
+    if (this.destroyed) return
+    this.autoStart = false
+    this.isPlaying = false
+    this.playbackGeneration += 1
+    this.clearSentenceGap()
+    this.clearChunkGap()
+    this.resetActivePlan()
+    this.batch = null
+    this.clearTransientUnits()
+    this.leadStartPending = false
+    this.interruptRestarts = 0
+    this.restarting = false
+    this.clearHealthTimer()
+    this.clearInterruptResume()
+    this.speech.cancel()
+    this.aiSpeech.cancel()
+    this.lastActiveEngine = this.activeEngine ?? this.lastActiveEngine
+    this.lastActiveLang = this.activeLang ?? this.lastActiveLang
+    this.activeEngine = null
+    this.activeLang = null
+    this.isLoading = false
+    this.disableWakeLock()
+    flightRecorder.record('reader:autostart-blocked', {
+      sentence: this.sentenceIndex,
+      ...this.sinkState(),
+    })
+    this.options.onAutoPlayBlocked?.()
+    this.emitState()
+  }
+
   private fallbackFromAi(reason: string): void {
     if (this.destroyed) return
+    if (this.autoStart) {
+      this.blockAutoPlay()
+      return
+    }
     flightRecorder.record('reader:ai-fallback', {
       reason,
       hidden: isDocumentHidden(),

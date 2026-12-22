@@ -3,16 +3,24 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import type { BookSummary, StoredProgress } from '@/types'
 import { BOOK_FORMAT_LABELS, getBookFormat } from '@/types'
 import {
+  clearQuickListen,
   getBook,
   getBookCover,
   getProgress,
   listBooks,
+  QUICK_LISTEN_ID,
   removeBook,
   saveBookCover,
   touchBook,
 } from '@/core/db/LibraryDB'
 import { extractBookCover } from '@/core/library/bookCover'
 import { importBookFile, importSampleBook } from '@/core/library/importBook'
+import { readQuickListen, saveQuickListen, stageQuickListen } from '@/core/library/quickListen'
+import {
+  cancelNavigationMedia,
+  primeMediaForNavigation,
+} from '@/core/tts/MediaAudioSink'
+import { primeSpeechForNavigation } from '@/core/tts/WebSpeechDriver'
 import { IMPORT_ACCEPT } from '@/core/reader/formats/bookFormat'
 import {
   formatListenDuration,
@@ -20,9 +28,14 @@ import {
   type ListeningSnapshot,
 } from '@/core/stats/listeningStats'
 import AppIcon from '@/components/AppIcon.vue'
+import PasteListenSheet from '@/components/PasteListenSheet.vue'
 import ReadingStatsSheet from '@/components/ReadingStatsSheet.vue'
 import { showToast } from '@/ui/toast'
-import { navigateToReader } from '@/ui/nav'
+import {
+  clearReaderLaunchIntent,
+  navigateToReader,
+  setReaderLaunchIntent,
+} from '@/ui/nav'
 import {
   appBuildId,
   checkForUpdate,
@@ -46,11 +59,18 @@ const books = ref<BookSummary[]>([])
 const progressMap = ref<Record<string, StoredProgress>>({})
 const coverUrls = ref<Record<string, string>>({})
 const loading = ref(true)
-const busy = ref<'file' | 'sample' | null>(null)
+const busy = ref<'file' | 'sample' | 'paste' | null>(null)
 const pendingDelete = ref<string | null>(null)
 const deleting = ref<string | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const statsOpen = ref(false)
+const pasteOpen = ref(false)
+const quickListen = ref<{
+  id: string
+  title: string
+  contentKey: string
+  progressPercent: number
+} | null>(null)
 const listeningStats = ref<ListeningSnapshot>(getListeningSnapshot())
 let backfillRunning = false
 let disposed = false
@@ -234,11 +254,28 @@ function percentOf(bookId: string): number {
   return Math.round((progressMap.value[bookId]?.percent ?? 0) * 100)
 }
 
+async function refreshQuickListen(): Promise<void> {
+  try {
+    const quick = await readQuickListen()
+    if (disposed) return
+    quickListen.value = quick
+      ? {
+          id: quick.book.id,
+          title: quick.book.title,
+          contentKey: quick.book.contentKey ?? '',
+          progressPercent: quick.progressPercent,
+        }
+      : null
+  } catch {
+    if (!disposed) quickListen.value = null
+  }
+}
+
 async function refresh(): Promise<void> {
   listeningStats.value = getListeningSnapshot()
-  const summaries = await listBooks()
+  const summaries = await listBooks({ includeQuickListen: false })
   books.value = summaries
-  await loadCovers(summaries)
+  await Promise.all([loadCovers(summaries), refreshQuickListen()])
 
   const entries = await Promise.all(
     summaries.map(async (book) => [book.id, await getProgress(book.id)] as const),
@@ -257,6 +294,98 @@ async function refresh(): Promise<void> {
 function pickFile(): void {
   if (isBusy.value) return
   fileInput.value?.click()
+}
+
+async function openPaste(): Promise<void> {
+  if (isBusy.value) return
+  busy.value = 'paste'
+  // Unlock synchronously inside this click, before clipboard I/O can yield.
+  primeMediaForNavigation()
+  primeSpeechForNavigation()
+  let raw = ''
+  try {
+    const clipboard = navigator.clipboard
+    if (clipboard && typeof clipboard.readText === 'function') {
+      raw = await clipboard.readText()
+    }
+  } catch {
+    raw = ''
+  }
+  if (disposed) {
+    cancelNavigationMedia()
+    return
+  }
+  if (raw.trim()) {
+    await startPasteListen(raw, true)
+    return
+  }
+  busy.value = null
+  pasteOpen.value = true
+}
+
+function cancelPaste(): void {
+  if (busy.value === 'paste') return
+  pasteOpen.value = false
+  cancelNavigationMedia()
+}
+
+function submitPasted(text: string): void {
+  void startPasteListen(text)
+}
+
+async function startPasteListen(rawText: string, busyHeld = false): Promise<void> {
+  if (!busyHeld) {
+    if (isBusy.value) return
+    busy.value = 'paste'
+    primeMediaForNavigation()
+    primeSpeechForNavigation()
+  }
+  try {
+    const staged = stageQuickListen(rawText)
+    const saved = await saveQuickListen(staged)
+    if (disposed) {
+      cancelNavigationMedia()
+      return
+    }
+    pasteOpen.value = false
+    setReaderLaunchIntent({ bookId: saved.book.id, contentKey: staged.contentKey })
+    navigateToReader(saved.book.id)
+  } catch (error) {
+    cancelNavigationMedia()
+    showToast(
+      error instanceof Error ? error.message : '无法保存粘贴内容，请稍后重试。',
+      'error',
+    )
+  } finally {
+    busy.value = null
+  }
+}
+
+function continueQuickListen(): void {
+  const quick = quickListen.value
+  if (isBusy.value || !quick) return
+  primeMediaForNavigation()
+  primeSpeechForNavigation()
+  void touchBook(quick.id)
+  if (quick.contentKey) {
+    setReaderLaunchIntent({ bookId: quick.id, contentKey: quick.contentKey })
+  }
+  navigateToReader(quick.id)
+}
+
+async function clearQuickFromHome(): Promise<void> {
+  if (isBusy.value || !quickListen.value) return
+  busy.value = 'paste'
+  clearReaderLaunchIntent(QUICK_LISTEN_ID)
+  try {
+    await clearQuickListen(QUICK_LISTEN_ID)
+    await refresh()
+    showToast('已清空上次随手听。')
+  } catch {
+    showToast('清空失败，请稍后重试。', 'error')
+  } finally {
+    busy.value = null
+  }
 }
 
 async function handleFile(event: Event): Promise<void> {
@@ -283,6 +412,7 @@ async function handleFile(event: Event): Promise<void> {
 
 async function openSample(): Promise<void> {
   if (isBusy.value) return
+  clearReaderLaunchIntent()
   busy.value = 'sample'
   try {
     const result = await importSampleBook()
@@ -304,6 +434,7 @@ async function openSample(): Promise<void> {
 
 function openBook(book: BookSummary): void {
   pendingDelete.value = null
+  clearReaderLaunchIntent()
   void touchBook(book.id)
   navigateToReader(book.id)
 }
@@ -315,6 +446,7 @@ function askDelete(book: BookSummary): void {
 async function confirmDelete(book: BookSummary): Promise<void> {
   if (deleting.value) return
   deleting.value = book.id
+  clearReaderLaunchIntent(book.id)
   try {
     await removeBook(book.id)
     pendingDelete.value = null
@@ -475,6 +607,14 @@ onBeforeUnmount(() => {
           <button
             type="button"
             class="btn btn--ghost"
+            :disabled="isBusy"
+            @click="openPaste"
+          >
+            {{ busy === 'paste' ? '正在准备…' : '粘贴朗读' }}
+          </button>
+          <button
+            type="button"
+            class="btn btn--ghost"
             data-tour="sample"
             :disabled="isBusy"
             @click="openSample"
@@ -488,6 +628,38 @@ onBeforeUnmount(() => {
           <span><AppIcon name="check" :size="13" />逐句高亮</span>
           <span><AppIcon name="check" :size="13" />本机存储</span>
         </p>
+      </section>
+
+      <section
+        v-if="quickListen"
+        class="quick-strip"
+        aria-label="上次随手听"
+      >
+        <div class="quick-strip__copy">
+          <small>上次随手听 · {{ quickListen.progressPercent }}%</small>
+          <strong>{{ quickListen.title }}</strong>
+          <span class="quick-strip__bar" aria-hidden="true">
+            <i :style="{ width: `${quickListen.progressPercent}%` }"></i>
+          </span>
+        </div>
+        <div class="quick-strip__actions">
+          <button
+            type="button"
+            class="quick-strip__continue"
+            :disabled="isBusy"
+            @click="continueQuickListen"
+          >
+            继续朗读
+          </button>
+          <button
+            type="button"
+            class="quick-strip__clear"
+            :disabled="isBusy"
+            @click="clearQuickFromHome"
+          >
+            清空
+          </button>
+        </div>
       </section>
 
       <button
@@ -643,6 +815,13 @@ onBeforeUnmount(() => {
       :open="statsOpen"
       @close="statsOpen = false"
       @notice="showToast"
+    />
+
+    <PasteListenSheet
+      :open="pasteOpen"
+      :busy="busy === 'paste'"
+      @close="cancelPaste"
+      @submit="submitPasted"
     />
   </div>
 </template>
@@ -954,6 +1133,88 @@ onBeforeUnmount(() => {
   color: var(--app-accent);
 }
 
+.quick-strip {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  margin-top: 22px;
+  padding: 13px 14px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 24%, var(--app-line));
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--app-ui) 68%, transparent);
+}
+
+.quick-strip__copy {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.quick-strip__copy small {
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--app-muted);
+}
+
+.quick-strip__copy strong {
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.quick-strip__bar {
+  display: block;
+  width: 100%;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-fg) 10%, transparent);
+}
+
+.quick-strip__bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--app-accent);
+}
+
+.quick-strip__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.quick-strip__continue,
+.quick-strip__clear {
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.quick-strip__continue {
+  background: var(--app-accent);
+  color: var(--app-bg);
+}
+
+.quick-strip__clear {
+  border: 1px solid var(--app-line);
+  color: var(--app-muted);
+}
+
+.quick-strip__continue:disabled,
+.quick-strip__clear:disabled {
+  opacity: 0.5;
+}
+
 .listen-strip {
   display: flex;
   align-items: center;
@@ -1013,7 +1274,8 @@ onBeforeUnmount(() => {
   color: var(--app-accent);
 }
 
-.listen-strip + .shelf {
+.listen-strip + .shelf,
+.quick-strip + .shelf {
   margin-top: 34px;
 }
 

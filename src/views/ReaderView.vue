@@ -52,7 +52,11 @@ import TocSheet from '@/components/TocSheet.vue'
 import { useSettingsStore } from '@/stores/settings'
 import { appBuildId, setPlaybackActive } from '@/ui/pwa'
 import { showToast } from '@/ui/toast'
-import { navigateToLibrary } from '@/ui/nav'
+import {
+  clearReaderLaunchIntent,
+  navigateToLibrary,
+  takeReaderLaunchIntent,
+} from '@/ui/nav'
 import { READER_TOUR_KEY, startReaderTour, stopTour, tourSeen } from '@/ui/tour'
 import {
   formatClock,
@@ -92,6 +96,7 @@ const tuneKind = ref<ReaderTuneKind | null>(null)
 const sleepOpen = ref(false)
 const pocketActive = ref(false)
 const pageTurnRevealed = ref(false)
+const autoPlayBlocked = ref(false)
 
 const state = ref<ReaderState>({
   isPlaying: false,
@@ -302,6 +307,7 @@ async function boot(): Promise<void> {
   loading.value = true
   loadError.value = ''
   ready.value = false
+  autoPlayBlocked.value = false
 
   controller.value?.destroy()
   controller.value = null
@@ -369,6 +375,7 @@ async function boot(): Promise<void> {
       progress: saved,
       onState: (next) => {
         state.value = next
+        if (next.isPlaying) autoPlayBlocked.value = false
       },
       onToast: (message) => showToast(message),
       onVoicesChanged: (nextVoices) => {
@@ -388,6 +395,9 @@ async function boot(): Promise<void> {
       },
       onExternalLink: (url) => {
         window.open(url, '_blank', 'noopener,noreferrer')
+      },
+      onAutoPlayBlocked: () => {
+        autoPlayBlocked.value = true
       },
     })
     controller.value = nextController
@@ -410,7 +420,17 @@ async function boot(): Promise<void> {
     bookLexiconStatus.value = nextController.getBookLexiconStatus()
     ready.value = true
     refreshLiveOverlay()
-    scheduleReaderTour()
+    const intent = takeReaderLaunchIntent(
+      stored.id,
+      stored.source === 'clipboard' ? stored.contentKey : undefined,
+    )
+    if (intent) {
+      await nextTick()
+      if (unmounted || controller.value !== nextController) return
+      nextController.play({ autoStart: true })
+    } else {
+      scheduleReaderTour()
+    }
   } catch (error) {
     if (unmounted) return
     controller.value?.destroy()
@@ -455,7 +475,14 @@ watch(
 )
 
 function togglePlayback(): void {
+  autoPlayBlocked.value = false
   controller.value?.toggle()
+}
+
+function startReadingFromBanner(): void {
+  if (!ready.value || !state.value.canSpeak) return
+  autoPlayBlocked.value = false
+  controller.value?.play()
 }
 
 function previousSentence(): void {
@@ -790,10 +817,12 @@ function leavePocket(): void {
 }
 
 function toggleFromPocket(): void {
+  autoPlayBlocked.value = false
   controller.value?.toggle()
 }
 
 function leaveReader(): void {
+  clearReaderLaunchIntent(props.bookId)
   navigateToLibrary()
 }
 
@@ -929,6 +958,26 @@ onBeforeUnmount(() => {
         <AppIcon name="forward" :size="20" />
       </button>
     </main>
+
+    <div
+      v-if="autoPlayBlocked && ready && !state.isPlaying"
+      class="auto-start"
+      role="status"
+    >
+      <span class="auto-start__copy">
+        <strong>首句已就绪</strong>
+        <small>自动播放未获允许，点一下继续朗读。</small>
+      </span>
+      <button
+        type="button"
+        class="auto-start__btn"
+        :disabled="!ready || !state.canSpeak"
+        @click="startReadingFromBanner"
+      >
+        <AppIcon name="play" :size="16" />
+        点此开始朗读
+      </button>
+    </div>
 
     <p v-if="showUnsupported" class="reader__notice">
       当前浏览器不支持语音朗读，你仍然可以阅读并轻点句子跳转。
@@ -1394,6 +1443,57 @@ onBeforeUnmount(() => {
   border-color: transparent;
   background: var(--app-accent);
   color: var(--app-bg);
+}
+
+.auto-start {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 14px 8px;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 34%, var(--app-line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-ui));
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--app-accent) 12%, transparent);
+}
+
+.auto-start__copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.auto-start__copy strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.auto-start__copy small {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--app-muted);
+}
+
+.auto-start__btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--app-accent);
+  color: var(--app-bg);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.auto-start__btn:disabled {
+  opacity: 0.5;
 }
 
 .reader__notice {
