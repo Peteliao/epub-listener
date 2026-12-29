@@ -11,9 +11,9 @@ export type AiPhase =
 
 export type AiPackPhase = 'missing' | 'downloading' | 'ready' | 'error'
 
-export type AiModelType = 'vits' | 'matcha' | 'kokoro' | 'hojo'
+export type AiModelType = 'vits' | 'matcha' | 'kokoro' | 'hojo' | 'mili'
 
-export type AiEngine = 'sherpa' | 'hojo'
+export type AiEngine = 'sherpa' | 'hojo' | 'mili'
 
 export interface AiPackLicense {
   label: string
@@ -240,6 +240,7 @@ interface AiManifest {
   schemaVersion: number
   runtime: ManifestRuntime
   hojoRuntime?: ManifestRuntime
+  miliRuntime?: ManifestRuntime
   packs: ManifestPack[]
 }
 
@@ -266,7 +267,7 @@ const LEGACY_MANIFEST_STORAGE_KEYS = [
 const CACHE_PREFIX = 'shusheng-tts-'
 const MODEL_CACHE_PREFIX = `${CACHE_PREFIX}model-`
 const RUNTIME_CACHE_PREFIX = `${CACHE_PREFIX}runtime-`
-const MODEL_TYPES: readonly AiModelType[] = ['vits', 'matcha', 'kokoro', 'hojo']
+const MODEL_TYPES: readonly AiModelType[] = ['vits', 'matcha', 'kokoro', 'hojo', 'mili']
 
 function resolveUrl(path: string): string {
   const base = new URL(import.meta.env.BASE_URL, document.baseURI)
@@ -440,7 +441,7 @@ function isManifestPack(value: unknown): value is ManifestPack {
     typeof pack.version !== 'string' ||
     pack.version.length === 0 ||
     typeof pack.description !== 'string' ||
-    (engine !== 'sherpa' && engine !== 'hojo') ||
+    (engine !== 'sherpa' && engine !== 'hojo' && engine !== 'mili') ||
     (pack.lang !== undefined &&
       pack.lang !== 'zh' &&
       pack.lang !== 'en' &&
@@ -460,6 +461,22 @@ function isManifestPack(value: unknown): value is ManifestPack {
   }
   if (engine === 'sherpa') {
     if (pack.lang === 'bi') return false
+    if (
+      !Array.isArray(files) ||
+      files.length === 0 ||
+      !files.every(isManifestFile) ||
+      new Set(files.map((file) => file.name)).size !== files.length
+    ) {
+      return false
+    }
+    const fileBytes = files.reduce((total, file) => total + file.bytes, 0)
+    return fileBytes === pack.totalBytes
+  }
+  if (engine === 'mili') {
+    // mili packs are Mandarin-only files packs (runtime is shared, Hojo-style,
+    // under manifest.miliRuntime). The voice list may still grow over time.
+    if (pack.lang !== undefined && pack.lang !== 'zh') return false
+    if (pack.model.type !== 'mili') return false
     if (
       !Array.isArray(files) ||
       files.length === 0 ||
@@ -555,6 +572,11 @@ function isManifest(value: unknown): value is AiManifest {
     if (!isManifestRuntime(manifest.hojoRuntime)) return false
     if (!manifest.hojoRuntime.files?.length) return false
   }
+  const hasMili = packs.some((pack) => (pack.engine ?? 'sherpa') === 'mili')
+  if (hasMili) {
+    if (!isManifestRuntime(manifest.miliRuntime)) return false
+    if (!manifest.miliRuntime.files?.length) return false
+  }
   const packIds = new Set(packs.map((pack) => pack.id))
   if (packIds.size !== packs.length) return false
   const voiceIds = new Set<string>()
@@ -623,7 +645,9 @@ function runtimeFor(
   manifest: AiManifest,
   engine: AiEngine,
 ): ManifestRuntime | null {
-  return engine === 'hojo' ? (manifest.hojoRuntime ?? null) : manifest.runtime
+  if (engine === 'hojo') return manifest.hojoRuntime ?? null
+  if (engine === 'mili') return manifest.miliRuntime ?? null
+  return manifest.runtime
 }
 
 function runtimeFiles(runtime: ManifestRuntime): ManifestRuntimeFile[] {
@@ -679,7 +703,7 @@ export class AiModelManager {
   private persisted = false
   private lastProgressAt = 0
 
-  constructor(selectedVoiceId = 'shanlan', selectedEnglishVoiceId = 'kristin') {
+  constructor(selectedVoiceId = 'mili-suqing', selectedEnglishVoiceId = 'kristin') {
     this.selectedVoiceId = selectedVoiceId
     this.selectedEnglishVoiceId = selectedEnglishVoiceId
     this.status.supported = supportsAi()
@@ -894,11 +918,16 @@ export class AiModelManager {
     // mergeLexiconOverlays(): the worker appends overlay rows verbatim and the
     // Matcha map keeps the last line, so duplicate rows used to let pinyin-pro
     // override hand-verified readings in the app but not in the audit gates.
+    // mili has no lexicon file to patch: its worker applies the same merged
+    // overlay as token-level overrides after read(), so the curated table and
+    // the per-book overlay both travel to the mili worker too.
     const lexiconOverlay =
-      pack.model.type === 'matcha' &&
-      typeof pack.model.config.lexicon === 'string'
+      pack.model.type === 'mili'
         ? normalizeOverlayText(mergeLexiconOverlays(polyphoneOverlay, bookOverlay))
-        : undefined
+        : pack.model.type === 'matcha' &&
+            typeof pack.model.config.lexicon === 'string'
+          ? normalizeOverlayText(mergeLexiconOverlays(polyphoneOverlay, bookOverlay))
+          : undefined
 
     const files = this.packFiles(pack).map((file) => ({
       ...file,
@@ -936,7 +965,7 @@ export class AiModelManager {
       files,
     }
 
-    if (engine === 'hojo') {
+    if (engine === 'hojo' || engine === 'mili') {
       return {
         ...common,
         runtimeFiles: runtimeFiles(runtime).map((file) => ({

@@ -318,7 +318,12 @@ function synthesisKey(
 ): string {
   const frontend = tokens
     ? `tokens:${JSON.stringify(tokens)}`
-    : frontendVersion ?? (engine === 'sherpa' && lang === 'zh' ? 'matcha-g2p-v1' : 'native')
+    : frontendVersion ??
+      (engine === 'sherpa' && lang === 'zh'
+        ? 'matcha-g2p-v1'
+        : engine === 'mili'
+          ? 'mili-v1'
+          : 'native')
   return `${engine}|${lang}|${speakerId}|${rate.toFixed(2)}|${silenceScale.toFixed(
     2,
   )}|${volume.toFixed(2)}|${frontend}|${dialogueGapMs}|${pauseScale.toFixed(2)}|${text}`
@@ -358,6 +363,7 @@ function noiseScaleOf(pack: AiRuntimeConfig): number | null {
 
 function workerUrl(engine: AiEngine): string {
   const base = new URL(import.meta.env.BASE_URL, document.baseURI)
+  if (engine === 'mili') return new URL('workers/mili-tts.worker.js', base).href
   return new URL(
     engine === 'hojo' ? 'workers/hojo-tts.worker.js' : 'workers/sherpa-tts.worker.js',
     base,
@@ -480,7 +486,11 @@ export class SherpaDriver {
     nativeStale: boolean
   }> {
     const slot = this.slots[lang]
-    if (!this.worker || !slot.readyInfo || slot.engine !== 'sherpa') {
+    if (
+      !this.worker ||
+      !slot.readyInfo ||
+      (slot.engine !== 'sherpa' && slot.engine !== 'mili')
+    ) {
       return Promise.resolve({ ok: false, nativeStale: false })
     }
     return new Promise((resolve) => {
@@ -1163,7 +1173,7 @@ export class SherpaDriver {
         runtimeBaseUrl: pack.runtimeBaseUrl,
         runtimeVersion: pack.runtimeVersion,
       }
-      if (engine === 'hojo') {
+      if (engine === 'hojo' || engine === 'mili') {
         message.runtimeFiles = pack.runtimeFiles
       } else {
         message.glueUrl = pack.glueUrl
@@ -1189,7 +1199,13 @@ export class SherpaDriver {
   }
 
   private createWorker(engine: AiEngine): Worker {
-    const worker = new Worker(workerUrl(engine))
+    // The mili worker loads its wasm-bindgen glue as an ES module (the
+    // upstream build is a plain `export class Mili` module), so it must be a
+    // module worker; the sherpa/hojo workers stay classic scripts.
+    const worker =
+      engine === 'mili'
+        ? new Worker(workerUrl(engine), { type: 'module', name: engine })
+        : new Worker(workerUrl(engine))
     this.worker = worker
     this.workerKind = engine
 

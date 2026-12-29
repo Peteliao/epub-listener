@@ -397,6 +397,125 @@ async function smoke(cdp, {
   console.log(`${voiceLabel}：下载、切换、播放、暂停与恢复通过`)
 }
 
+
+/**
+ * mili 轻量音色 smoke：不注入 aiVoiceId，验证新安装默认就是「苏晴 · 轻量」，
+ * 在音色页下载音色包、开始朗读，并确认实际合成前端为 mili-v1。
+ */
+async function miliSmoke(cdp) {
+  await cdp.send('Log.enable')
+  await cdp.send('Runtime.enable')
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `try { localStorage.setItem('shusheng.settings.v1', JSON.stringify({ engine: 'sherpa' })) } catch (e) {}`,
+  })
+  await cdp.send('Page.navigate', { url: `${ORIGIN}/?lab=1` })
+  await waitForExpression(
+    cdp,
+    `Boolean(Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('试听样书')))`,
+    '书架页',
+    60_000,
+  )
+  await cdp.evaluate(
+    `Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('试听样书')).click()`,
+  )
+  await waitForExpression(
+    cdp,
+    `Boolean(document.querySelector('.play-btn:not([disabled])'))`,
+    '阅读器可播放',
+    120_000,
+  )
+  await cdp.evaluate(`document.querySelector('[aria-label="阅读设置"]')?.click()`)
+  await waitForExpression(
+    cdp,
+    `Boolean(Array.from(document.querySelectorAll('.tabs .tab')).find(b => b.textContent.includes('音色')))`,
+    '设置面板',
+    30_000,
+  )
+  await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.tabs .tab')).find(b => b.textContent.includes('音色')).click()`,
+  )
+  const cardSel = `Array.from(document.querySelectorAll('.voice-pack')).find(card => card.querySelector('h4')?.textContent?.trim() === '苏晴 · 轻量')`
+  await waitForExpression(
+    cdp,
+    `Boolean(${cardSel})`,
+    '苏晴 · 轻量 音色卡片',
+    30_000,
+  )
+  const initial = await cdp.evaluate(`(() => {
+    const card = ${cardSel}
+    return { selected: card.classList.contains('is-selected'), btn: card.querySelector('.pack-btn')?.textContent.replace(/\\s+/g, ' ').trim() ?? null,
+      cards: Array.from(document.querySelectorAll('.voice-pack')).map(c => c.querySelector('h4')?.textContent?.trim()) }
+  })()`)
+  if (!initial.selected) throw new Error(`默认音色不是苏晴 · 轻量：${JSON.stringify(initial)}`)
+  await cdp.evaluate(`${cardSel}.querySelector('.pack-btn').click()`)
+  await waitForExpression(
+    cdp,
+    `(${cardSel})?.querySelector('.pack-state')?.dataset.phase === 'ready'`,
+    '苏晴 · 轻量 音色包下载完成',
+    300_000,
+  )
+  console.log('默认选中苏晴 · 轻量，音色包下载完成')
+  // 打开诊断面板（工具与高级 → 展开）后开始朗读。
+  await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.tabs .tab')).find(b => b.textContent.includes('高级'))?.click()`,
+  )
+  await waitForExpression(
+    cdp,
+    `Boolean(Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === '展开'))`,
+    '诊断展开按钮',
+    15_000,
+  )
+  await cdp.evaluate(
+    `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === '展开')?.click()`,
+  )
+  await cdp.evaluate(`document.querySelector('.play-btn').click()`)
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.play-btn')?.getAttribute('aria-label') === '暂停朗读'`,
+    '开始朗读',
+    120_000,
+  )
+  try {
+    await waitForExpression(
+      cdp,
+      `(() => { const value = Array.from(document.querySelectorAll('.diag-row')).find(row => row.querySelector('.diag-row__label')?.textContent === '最近合成前端')?.querySelector('.diag-row__value')?.textContent; return typeof value === 'string' && value.startsWith('mili-v1') })()`,
+      '真实离线合成诊断 mili-v1',
+      120_000,
+    )
+  } catch (error) {
+    const diagnostic = await cdp.evaluate(`(() => ({
+      play: document.querySelector('.play-btn')?.getAttribute('aria-label') ?? null,
+      rows: Array.from(document.querySelectorAll('.diag-row')).map((row) => [row.querySelector('.diag-row__label')?.textContent, row.querySelector('.diag-row__value')?.textContent]),
+      body: document.body.innerText.slice(-1800),
+    }))()`)
+    const pageErrors = cdp.events
+      .filter((event) => event.method === 'Runtime.exceptionThrown')
+      .map((event) => event.params?.exceptionDetails?.exception?.description ?? 'unknown')
+    throw new Error(`${error.message}\n${JSON.stringify({ diagnostic, pageErrors }, null, 2)}`)
+  }
+  await sleep(2_000)
+  const state = await cdp.evaluate(`(() => {
+    const play = document.querySelector('.play-btn')
+    let highlighted = 0
+    for (const frame of Array.from(document.querySelectorAll('iframe'))) {
+      try { highlighted += frame.contentDocument.querySelectorAll('.tts-active').length } catch {}
+    }
+    const value = (label) => Array.from(document.querySelectorAll('.diag-row')).find(row => row.querySelector('.diag-row__label')?.textContent === label)?.querySelector('.diag-row__value')?.textContent ?? null
+    return { label: play?.getAttribute('aria-label') ?? null, highlighted, engine: value('引擎'), voice: value('音色'), pack: value('音色包'), frontend: value('最近合成前端') }
+  })()`)
+  const errors = cdp.events
+    .filter((event) => event.method === 'Runtime.exceptionThrown')
+    .map((event) => event.params?.exceptionDetails?.exception?.description ?? 'unknown')
+  console.log(JSON.stringify({ miliSmoke: state, pageErrors: errors }, null, 2))
+  if (errors.length) throw new Error(`页面出现 ${errors.length} 个未捕获异常`)
+  if (!state.highlighted) throw new Error('朗读开始后没有正文高亮')
+  if (state.engine !== '离线 AI') throw new Error(`实际朗读引擎异常：${state.engine}`)
+  if (state.voice !== '苏晴') throw new Error(`默认音色不是苏晴：${state.voice}`)
+  if (!state.frontend?.startsWith('mili-v1')) throw new Error(`前端诊断异常：${state.frontend}`)
+  await cdp.evaluate(`document.querySelector('.play-btn').click()`)
+  console.log('mili 轻量音色：默认选择、下载、朗读、高亮全部通过')
+}
+
 async function main() {
   await mkdir(OUT_DIR, { recursive: true })
   const profile = join(tmpdir(), `shusheng-ab-${Date.now()}`)
@@ -424,6 +543,10 @@ async function main() {
     }
     if (process.argv.includes('--native-smoke')) {
       await smoke(cdp, { nativeFrontend: true })
+      return
+    }
+    if (process.argv.includes('--mili-smoke')) {
+      await miliSmoke(cdp)
       return
     }
     if (process.argv.includes('--melo-smoke')) {

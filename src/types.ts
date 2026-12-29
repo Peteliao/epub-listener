@@ -157,7 +157,7 @@ export const DEFAULT_SETTINGS: ReaderSettings = {
   englishRate: 1,
   autoScroll: true,
   engine: 'system',
-  aiVoiceId: 'shanlan',
+  aiVoiceId: 'mili-suqing',
   aiEnglishVoiceId: 'kristin',
   aiVariant: 'auto',
   englishAi: true,

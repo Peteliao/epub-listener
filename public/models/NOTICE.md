@@ -6,6 +6,7 @@ and kept in Cache Storage on the device.
 
 | Pack | Voices | Model source | License |
 | :--- | :--- | :--- | :--- |
+| 苏晴 · 轻量 (`mili-zh-suqing`) | 苏晴 | [mili-tts](https://github.com/kevinzhow/mili-tts) (pure Rust Mandarin frontend + yomi + 4.5M acoustic model / source-filter vocoder, 24 kHz, Q8_0 GGUF) | Apache-2.0 (code, weights and voices; see `mili-zh-suqing/LICENSE` and `NOTICE`) |
 | 山岚 (`matcha-icefall-zh-baker`) | 山岚 | [sherpa-onnx tts-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) (Matcha Baker + Vocos 22.05 kHz) | **Non-commercial only** (Baker dataset) |
 | Melo 中英女声 (`vits-melo-zh-en`) | Melo 女声 | [sherpa-onnx Melo conversion](https://huggingface.co/csukuangfj/vits-melo-tts-zh_en) (44.1 kHz, official int8) | MIT ([MeloTTS license](https://github.com/myshell-ai/MeloTTS/blob/main/LICENSE)) |
 | 小雅 (`piper-zh-xiaoya`) | 小雅 | [Piper xiao_ya medium](https://huggingface.co/rhasspy/piper-voices/tree/main/zh/zh_CN/xiao_ya/medium) | **Non-commercial only** (BZNSYP / DataBaker dataset); Piper repo MIT |
@@ -30,6 +31,13 @@ code. It runs on [ONNX Runtime Web](https://github.com/microsoft/onnxruntime)
 (MIT), served from `../hojo/runtime/`; see the upstream project for the full
 notice set. The non-commercial restriction of 山岚 and 小雅 is a product
 boundary, not an implementation detail.
+
+The mili light voice ships the upstream demo build (`mili/runtime/mili-simd.wasm`
++ `mili-glue.js`, and `mili-zh-suqing/{yomi,suqing}.gguf`). Code, weights and the
+Suqing voice are Apache-2.0; upstream credits jieba-rs, pinyin-data /
+phrase-pinyin-data, OpenCC, AISHELL-3, chibi-tts and Qwen3-TTS (see the pack's
+NOTICE). mili is Mandarin-only: while it is the selected Chinese voice, English
+offline voices are not available and English falls back to the system voice.
 
 The Sherpa-onnx WASM runtime and detailed attributions are documented in
 [`../sherpa/NOTICE.md`](../sherpa/NOTICE.md).
