@@ -803,7 +803,7 @@
         "label": "Apache-2.0",
         "commercialUse": true,
         "url": "https://github.com/kevinzhow/mili-tts",
-        "notice": "mili-tts v0.3.2 代码、权重与林溪 / 苏晴 / 陆川音色由 Kevin Zhou 以 Apache-2.0 释出；随包许可证见 models/mili-zh-suqing/LICENSE 与 NOTICE。"
+        "notice": "mili-tts v0.3.5 代码、权重与林溪 / 苏晴 / 陆川音色由 Kevin Zhou 以 Apache-2.0 释出；随包许可证见 models/mili-zh-suqing/LICENSE 与 NOTICE。"
       },
       "baseUrl": "models/mili-zh-suqing/",
       "model": {
@@ -913,8 +913,8 @@
       "engine": "lvdou",
       "lang": "zh",
       "name": "绿豆 TTS",
-      "version": "2027.01.01",
-      "description": "约 126 KB 的极轻量中文女声（语音模型 89 KB + 拼音模型 10 KB），24 kHz，加载与合成极快，适合低配置设备",
+      "version": "2027.01.01.1",
+      "description": "约 129 KB 的极轻量中文女声（语音模型 89 KB + 拼音模型约 10 KB），24 kHz，加载与合成极快，适合低配置设备",
       "license": {
         "label": "仅限非商业",
         "commercialUse": false,
@@ -940,7 +940,7 @@
           "description": "清晰女声，字正腔圆；模型只有 89 KB，合成速度极快，吐字与语调较朴素"
         }
       ],
-      "totalBytes": 99481,
+      "totalBytes": 99800,
       "files": [
         {
           "name": "lvdou.lvd",
@@ -951,8 +951,8 @@
         {
           "name": "g2p.zg2u",
           "url": "models/lvdou-zh-89kb/g2p.zg2u",
-          "bytes": 10318,
-          "sha256": "59e8220039d0d700eecd64b282f7c0dd949efdb1ff514ee8667d17dfcc5a1cbb"
+          "bytes": 10637,
+          "sha256": "658b21883e7e9b31b196688d7c2c5f774d021dbdcf56fc2cb88f034ad4d73c85"
         }
       ]
     }
@@ -995,28 +995,28 @@
     ]
   },
   "miliRuntime": {
-    "version": "mili-tts-zh-en-v0.3.2-simd-1",
+    "version": "mili-tts-zh-en-v0.3.5-simd-1",
     "baseUrl": "mili/runtime/",
-    "bytes": 4692235,
+    "bytes": 4736209,
     "files": [
       {
         "name": "glue",
         "url": "mili/runtime/mili-glue.js",
-        "bytes": 25099,
-        "sha256": "5ee3ea3ee94b21fcb9addbc8be24574af4102cbe513ade982fa3af7c89d78068"
+        "bytes": 27286,
+        "sha256": "ac2aa442110bfec8a38425a320da5baf74ff748f326c11a43cb3b5a7894f38be"
       },
       {
         "name": "wasm",
         "url": "mili/runtime/mili-simd.wasm",
-        "bytes": 4667136,
-        "sha256": "68dad90c804a0be887ccbd106c48b1ede9759f007fa6cf27632700c9e3b34f9e"
+        "bytes": 4708923,
+        "sha256": "91256bc5ab3237babbcb8277f91ccc8bfd437a36bf43577b95f26568feccc50a"
       }
     ]
   },
   "lvdouRuntime": {
-    "version": "lvdou-web-2027.01.01",
+    "version": "lvdou-web-2027.01.01.1",
     "baseUrl": "lvdou/runtime/",
-    "bytes": 29181,
+    "bytes": 32194,
     "files": [
       {
         "name": "lvdou.wasm",
@@ -1027,8 +1027,8 @@
       {
         "name": "g2p.wasm",
         "url": "lvdou/runtime/g2p.wasm",
-        "bytes": 13067,
-        "sha256": "bc6378f6ffcf4235557e7277f86ec79e8eae0169c06f4d73864e826b57c2c62a"
+        "bytes": 16080,
+        "sha256": "c891cac3519a51fd2a7764414a7539b414329f32c3b1acce63524ea52becf31d"
       }
     ]
   }

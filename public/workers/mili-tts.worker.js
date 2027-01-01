@@ -324,7 +324,7 @@ async function handleSynth(message) {
         samples: result.samples.buffer,
         sampleRate,
         synthMs,
-        frontend: legacyRuntime ? 'mili-v1' : 'mili-v3',
+        frontend: legacyRuntime ? 'mili-v1' : 'mili-v4',
         tokenCount: result.tokenCount,
         parts: result.parts,
       },

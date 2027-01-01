@@ -58,7 +58,7 @@ describe('绿豆 TTS 音色包（lvdou-zh-89kb）', () => {
       engine: 'lvdou',
       lang: 'zh',
       name: '绿豆 TTS',
-      version: '2027.01.01',
+      version: '2027.01.01.1',
       baseUrl: 'models/lvdou-zh-89kb/',
       license: { label: '仅限非商业', commercialUse: false },
       model: {
@@ -81,8 +81,8 @@ describe('绿豆 TTS 音色包（lvdou-zh-89kb）', () => {
 
   it('ships the voice and pinyin models with verifiable bytes and hashes', () => {
     expect(pack.files.map((file) => file.name)).toEqual(['lvdou.lvd', 'g2p.zg2u'])
-    expect(pack.files.map((file) => file.bytes)).toEqual([89163, 10318])
-    expect(pack.totalBytes).toBe(99481)
+    expect(pack.files.map((file) => file.bytes)).toEqual([89163, 10637])
+    expect(pack.totalBytes).toBe(99800)
     expect(pack.files.reduce((sum, file) => sum + file.bytes, 0)).toBe(pack.totalBytes)
     for (const file of pack.files) checkFile(file)
     expect(readFileSync(resolve(root, 'public/models/lvdou-zh-89kb/NOTICE'), 'utf8')).toContain(
@@ -96,8 +96,9 @@ describe('绿豆 TTS 音色包（lvdou-zh-89kb）', () => {
       'lvdou.wasm',
       'g2p.wasm',
     ])
-    expect(manifest.lvdouRuntime?.files.map((file) => file.bytes)).toEqual([16114, 13067])
-    expect(manifest.lvdouRuntime?.bytes).toBe(29181)
+    expect(manifest.lvdouRuntime?.version).toBe('lvdou-web-2027.01.01.1')
+    expect(manifest.lvdouRuntime?.files.map((file) => file.bytes)).toEqual([16114, 16080])
+    expect(manifest.lvdouRuntime?.bytes).toBe(32194)
     for (const file of manifest.lvdouRuntime!.files) checkFile(file)
     expect(readFileSync(resolve(root, 'public/lvdou/LICENSE'), 'utf8')).toContain('MIT License')
   })
@@ -187,7 +188,7 @@ function workerRuntime() {
     packId: pack.id,
     packVersion: pack.version,
     runtimeVersion: manifest.lvdouRuntime!.version,
-    cacheName: 'shusheng-tts-model-lvdou-zh-89kb-2027.01.01',
+    cacheName: 'shusheng-tts-model-lvdou-zh-89kb-2027.01.01.1',
     model: pack.model,
     files: pack.files.map(absolute),
     runtimeFiles: manifest.lvdouRuntime!.files.map(absolute),

@@ -63,6 +63,26 @@ export class Mili {
         return this;
     }
     /**
+     * Raps `text` locked to a 16th-note beat grid at `bpm` while preserving Mandarin tones.
+     * @param {string} text
+     * @param {number} bpm
+     * @param {number} adapter
+     * @param {number} seed
+     * @returns {Speech}
+     */
+    rap_lines(text, bpm, adapter, seed) {
+        const val2 = +bpm;
+        const val3 = +adapter;
+        const val4 = +seed;
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.mili_rap_lines(this.__wbg_ptr, ptr0, len0, val2, val3, val4);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return Speech.__wrap(ret[0]);
+    }
+    /**
      * Splits and phonemizes `text` (ZH, EN, or ZH-EN code-switching) into JSON:
      * `[{symbols, tones, pinyin, symbol_spans, language, default_speed}]`.
      * @param {string} text
@@ -124,6 +144,42 @@ export class Mili {
             throw takeFromExternrefTable0(ret[1]);
         }
         return ret[0] >>> 0;
+    }
+    /**
+     * Sings `text` aligned syllable-by-syllable to `midi_notes` and `beats` at `bpm`.
+     * @param {string} text
+     * @param {Int32Array | number[]} midi_notes
+     * @param {Float32Array | number[]} beats
+     * @param {number} bpm
+     * @param {number} adapter
+     * @param {number} vibrato
+     * @param {number} seed
+     * @returns {Speech}
+     */
+    sing_notes(text, midi_notes, beats, bpm, adapter, vibrato, seed) {
+        const val4 = +bpm;
+        const val5 = +adapter;
+        const val6 = +vibrato;
+        const val7 = +seed;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passArray32ToWasm0(midi_notes, wasm.__wbindgen_malloc);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passArrayF32ToWasm0(beats, wasm.__wbindgen_malloc);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_free(ptr2, len2 * 4, 4); }
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 4, 4); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.mili_sing_notes(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, val4, val5, val6, val7);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return Speech.__wrap(ret[0]);
     }
     /**
      * Speaks one sentence returned by `read` using the hot-swapped FiLM `adapter`.

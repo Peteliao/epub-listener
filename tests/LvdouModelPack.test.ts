@@ -87,7 +87,7 @@ describe('AiModelManager 绿豆音色包接入', () => {
         packId: 'lvdou-zh-89kb',
       }),
     ])
-    expect(pack!.totalBytes).toBe(99481 + 29181)
+    expect(pack!.totalBytes).toBe(99800 + 32194)
 
     expect(manager.selectVoice('lvdou')).toBe(true)
     expect(manager.getVoice('lvdou')).toMatchObject({ engine: 'lvdou', lang: 'zh' })

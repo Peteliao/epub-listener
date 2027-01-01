@@ -109,10 +109,12 @@ describe('mili 轻量音色包（林溪 / 苏晴 / 陆川）', () => {
   })
 
   it('declares the shared mili runtime with verifiable wasm + glue files', () => {
+    expect(manifest.miliRuntime?.version).toBe('mili-tts-zh-en-v0.3.5-simd-1')
     expect(manifest.miliRuntime?.files).toEqual([
-      expect.objectContaining({ name: 'glue' }),
-      expect.objectContaining({ name: 'wasm' }),
+      expect.objectContaining({ name: 'glue', bytes: 27286 }),
+      expect.objectContaining({ name: 'wasm', bytes: 4708923 }),
     ])
+    expect(manifest.miliRuntime?.bytes).toBe(4736209)
     expect(manifest.miliRuntime?.bytes).toBe(
       manifest.miliRuntime!.files.reduce((sum, file) => sum + file.bytes, 0),
     )

@@ -327,7 +327,7 @@ function synthesisKey(
       (engine === 'sherpa' && lang === 'zh'
         ? 'matcha-g2p-v1'
         : engine === 'mili'
-          ? 'mili-v3'
+          ? 'mili-v4'
           : engine === 'lvdou'
             ? 'lvdou-g2p'
             : 'native')
