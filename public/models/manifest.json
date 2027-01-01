@@ -279,13 +279,13 @@
       "id": "piper-zh-chaowen",
       "lang": "zh",
       "name": "初晴",
-      "version": "2026.10.26",
+      "version": "2027.01.01",
       "description": "22.05 kHz 轻快女声，声线明亮，吐字清楚",
       "license": {
         "label": "CC0 / MIT",
         "commercialUse": true,
         "url": "https://huggingface.co/rhasspy/piper-voices/tree/main/zh/zh_CN/chaowen/medium",
-        "notice": "基于 Piper 超文（chaowen）模型，数据集以 CC0 释出，Piper 模型仓库采用 MIT 许可。"
+        "notice": "基于 Piper 超文（chaowen）模型，数据集以 CC0 释出，Piper 模型仓库采用 MIT 许可；2026-11 重训版微调自 hifi_tts_92 基座（Hi-Fi TTS 录音 CC BY 4.0），为兼容 sherpa-onnx 补齐了模型元数据。"
       },
       "baseUrl": "models/piper-zh-chaowen/",
       "model": {
@@ -294,8 +294,8 @@
           "model": "zh_CN-chaowen-medium.onnx",
           "lexicon": "lexicon.txt",
           "tokens": "tokens.txt",
-          "noiseScale": 0.667,
-          "noiseScaleW": 0.8,
+          "noiseScale": 0.5,
+          "noiseScaleW": 0.333,
           "lengthScale": 1
         },
         "ruleFsts": [
@@ -320,7 +320,7 @@
           "name": "zh_CN-chaowen-medium.onnx",
           "url": "models/piper-zh-chaowen/zh_CN-chaowen-medium.onnx",
           "bytes": 63222141,
-          "sha256": "1cb646ea826a6ee73e329ea06319fb8d459da8a35be6c1ba30210387deb3bc55"
+          "sha256": "89ba22cdbc1d6299e6f8e03643d68d69b8fe109e7b98f2aa72390d9af9eb3572"
         },
         {
           "name": "lexicon.txt",

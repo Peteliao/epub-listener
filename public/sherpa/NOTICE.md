@@ -50,11 +50,19 @@ again when the worker loads the files into memory.
 
 ### 初晴 — `piper-zh-chaowen`
 
-- Model: Piper VITS `zh_CN-chaowen-medium` (single speaker, 22,050 Hz).
+- Model: Piper VITS `zh_CN-chaowen-medium` (single speaker, 22,050 Hz),
+  retrained 2026-11-09 from the `hifi_tts_92` base (Hi-Fi TTS reader 92,
+  CC BY 4.0) with pinyin phonemes (`phoneme_type: pinyin`); default inference
+  settings are `noise_scale 0.5`, `noise_w 0.333`.
 - Source: https://huggingface.co/rhasspy/piper-voices/tree/main/zh/zh_CN/chaowen/medium
 - Training data: the Chaowen dataset from
   https://github.com/OHF-Voice/voice-datasets, released under **CC0**.
 - Model license: the `rhasspy/piper-voices` model repository is **MIT**.
+- Local change: the upstream Piper 1.5 ONNX export carries no embedded
+  metadata, so the app re-saved it with the standard Piper VITS metadata keys
+  (`sample_rate`, `n_speakers`, `comment=piper`, `language=Chinese`, …) required
+  by sherpa-onnx. Graph and weights are unchanged; the resulting file's hash is
+  the one recorded in `manifest.json`.
 - Frontend: Piper Chinese lexicon, tokens, and phone/date/number FST files
   (MIT).
 - Commercial use: permitted by the above licenses. Attribution is retained
