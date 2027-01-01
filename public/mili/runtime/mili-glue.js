@@ -18,19 +18,28 @@ export class Mili {
         return ret >>> 0;
     }
     /**
-     * Adds the voice model in the GGUF file written where `reserve` pointed, and gives its place among those that are loaded.
-     * `reserve` and `wasm_memory` are chibi-tts's exports.
+     * Loads a `126 KiB` `.film.gguf` voice adapter from the buffer allocated with `reserve`
+     * and returns its adapter handle for `speak`.
      * @returns {number}
      */
-    load_voice() {
-        const ret = wasm.mili_load_voice(this.__wbg_ptr);
+    load_adapter() {
+        const ret = wasm.mili_load_adapter(this.__wbg_ptr);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
         return ret[0] >>> 0;
     }
     /**
-     * Adds the polyphone and pause model; without it the frontend reads by its rules alone.
+     * Loads the frozen `zh-en-l1-1` trunk from the buffer allocated with `reserve`.
+     */
+    load_trunk() {
+        const ret = wasm.mili_load_trunk(this.__wbg_ptr);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Adds the polyphone and pause model; without it the Mandarin frontend reads by rules alone.
      * @param {Uint8Array | number[]} gguf
      */
     load_yomi(gguf) {
@@ -48,7 +57,8 @@ export class Mili {
         return this;
     }
     /**
-     * The sentences of `text` as JSON: `[{symbols, tones, pinyin, symbol_spans}]`.
+     * Splits and phonemizes `text` (ZH, EN, or ZH-EN code-switching) into JSON:
+     * `[{symbols, tones, pinyin, symbol_spans, language, default_speed}]`.
      * @param {string} text
      * @returns {string}
      */
@@ -80,22 +90,20 @@ export class Mili {
         return ret >>> 0;
     }
     /**
-     * Speaks one sentence that `read` gave, with voice `who` of the model that `load_voice` called `model`.
+     * Speaks one sentence returned by `read` using the hot-swapped FiLM `adapter`.
      * @param {string[]} symbols
      * @param {Uint8Array | number[]} tones
-     * @param {number} model
-     * @param {number} who
+     * @param {number} adapter
      * @param {number} speed
      * @param {number} pitch_shift
      * @param {number} seed
      * @returns {Speech}
      */
-    speak(symbols, tones, model, who, speed, pitch_shift, seed) {
-        const val3 = +model;
-        const val4 = +who;
-        const val5 = +speed;
-        const val6 = +pitch_shift;
-        const val7 = +seed;
+    speak(symbols, tones, adapter, speed, pitch_shift, seed) {
+        const val3 = +adapter;
+        const val4 = +speed;
+        const val5 = +pitch_shift;
+        const val6 = +seed;
         let ptr0, len0, ptr1, len1;
         try {
             ptr0 = passArrayJsValueToWasm0(symbols, wasm.__wbindgen_malloc);
@@ -107,7 +115,7 @@ export class Mili {
             if (ptr0) { wasm.__externref_drop_slice(ptr0, len0); wasm.__wbindgen_free(ptr0, len0 * 4, 4); }
             throw e;
         }
-        const ret = wasm.mili_speak(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4, val5, val6, val7);
+        const ret = wasm.mili_speak(this.__wbg_ptr, ptr0, len0, ptr1, len1, val3, val4, val5, val6);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }

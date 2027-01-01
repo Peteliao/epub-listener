@@ -24,7 +24,7 @@
 - **双朗读引擎**：浏览器自带系统语音，或离线 sherpa-onnx / Hojo AI 音色
 - **iOS 锁屏续读**：使用离线 AI 音色时，iPhone 锁屏后仍可继续朗读，锁屏界面支持播放、暂停和上一句/下一句
 - **锁屏保护**：iOS 锁屏且英文走系统语音时，默认跳过英文段，解锁后恢复并提示跳过数量
-- **多套离线音色**：苏晴（mili 轻量，默认）、山岚、小雅、初晴、AISHELL-3 精选、Hojo 双语，以及英文 Kristin
+- **多套离线音色**：苏晴（mili 轻量 r2，默认）、山岚、小雅、初晴、AISHELL-3 精选、Hojo 双语，以及英文 Kristin
 - **中文读音覆盖**：人工核过的多音字词表、整书自动读音、EPUB 注音、用户即时纠错按优先级合并；读音反馈可在本机记录并导出候选
 - **英文朗读优化**：数字、年份、日期、时间、货币、小数、序数、常见缩写与符号转成英文读法；词典外生词按字母拼读
 - **节奏控制**：同段短句连读、三档停顿、对话引号独立成句，数字、百分比、分数、单位与电话号码规范化
@@ -78,7 +78,7 @@ iPhone 锁屏后，浏览器通常会暂停网页里的系统语音与 Web Audio
 
 | 音色包 | 声音 | 许可 | 模型体积 |
 | --- | --- | ---: | ---: |
-| 苏晴 · 轻量（mili） | 苏晴 | Apache-2.0 | 约 7 MB（另共享约 3.4 MB 运行时，合计约 10.4 MB） |
+| 苏晴 · 轻量（mili） | 苏晴 | Apache-2.0 | 约 7.2 MB（另共享约 4.7 MB 运行时，合计约 11.8 MB） |
 | 山岚（Matcha Baker） | 山岚 | **仅限非商业** | 约 131 MB |
 | 小雅（Piper） | 小雅 | **仅限非商业** | 约 66 MB |
 | 初晴（Piper） | 初晴 | CC0 / MIT | 约 66 MB |
@@ -86,11 +86,11 @@ iPhone 锁屏后，浏览器通常会暂停网页里的系统语音与 Web Audio
 | Hojo 双语 | 岚一、岚二 + 13 个英文声音 | Apache-2.0 | 完整版约 284 MB；移动 int8 约 190 MB |
 | 英文 Kristin（Piper） | Kristin | 公有领域 / MIT | 约 26 MB |
 
-Sherpa 音色包共享同一份约 15 MB 的 WASM 运行时，只下载一次；mili 轻量音色使用自己的约 3.4 MB 单线程 WASM 运行时（24 kHz）；Hojo 使用约 12 MB 的独立 ONNX Runtime Web 运行时。桌面端默认使用 Hojo 完整版，移动端自动使用 int8 轻量版。
+Sherpa 音色包共享同一份约 15 MB 的 WASM 运行时，只下载一次；mili 轻量音色使用自己的约 4.7 MB 单线程 WASM 运行时（24 kHz）；Hojo 使用约 12 MB 的独立 ONNX Runtime Web 运行时。桌面端默认使用 Hojo 完整版，移动端自动使用 int8 轻量版。
 
 > 山岚与小雅的训练数据为**非商业**许可，不能用于商业产品。初晴、AISHELL-3 精选、Hojo 与英文 Kristin 可用于商业场景，但正式发布前仍建议完成法务复核。
 >
-> 新安装默认离线中文音色为「苏晴 · 轻量」（mili，Apache-2.0，约 10 MB）。mili 目前仅支持中文：选中它时英文离线音色不可用，英文朗读回落系统英文语音；需要中英混排全离线时请选「山岚 + Kristin」或 Hojo 双语。
+> 新安装默认离线中文音色为「苏晴 · 轻量」（mili，Apache-2.0，约 12 MB，已更新至 mili-tts v0.3.1：r2 重训音色、yomi v3 前端与 126 KiB FiLM 音色适配器）。mili 目前仅支持中文：选中它时英文离线音色不可用，英文朗读回落系统英文语音；需要中英混排全离线时请选「山岚 + Kristin」或 Hojo 双语。
 
 Sherpa-onnx、foliate-js 等第三方组件的许可见 [`public/sherpa/NOTICE.md`](public/sherpa/NOTICE.md) 与 [`src/vendor/foliate-js/NOTICE.md`](src/vendor/foliate-js/NOTICE.md)。
 

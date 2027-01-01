@@ -400,7 +400,7 @@ async function smoke(cdp, {
 
 /**
  * mili 轻量音色 smoke：不注入 aiVoiceId，验证新安装默认就是「苏晴 · 轻量」，
- * 在音色页下载音色包、开始朗读，并确认实际合成前端为 mili-v1。
+ * 在音色页下载音色包、开始朗读，并确认实际合成前端为 mili-v2。
  */
 async function miliSmoke(cdp) {
   await cdp.send('Log.enable')
@@ -478,8 +478,8 @@ async function miliSmoke(cdp) {
   try {
     await waitForExpression(
       cdp,
-      `(() => { const value = Array.from(document.querySelectorAll('.diag-row')).find(row => row.querySelector('.diag-row__label')?.textContent === '最近合成前端')?.querySelector('.diag-row__value')?.textContent; return typeof value === 'string' && value.startsWith('mili-v1') })()`,
-      '真实离线合成诊断 mili-v1',
+      `(() => { const value = Array.from(document.querySelectorAll('.diag-row')).find(row => row.querySelector('.diag-row__label')?.textContent === '最近合成前端')?.querySelector('.diag-row__value')?.textContent; return typeof value === 'string' && value.startsWith('mili-v2') })()`,
+      '真实离线合成诊断 mili-v2',
       120_000,
     )
   } catch (error) {
@@ -511,7 +511,7 @@ async function miliSmoke(cdp) {
   if (!state.highlighted) throw new Error('朗读开始后没有正文高亮')
   if (state.engine !== '离线 AI') throw new Error(`实际朗读引擎异常：${state.engine}`)
   if (state.voice !== '苏晴') throw new Error(`默认音色不是苏晴：${state.voice}`)
-  if (!state.frontend?.startsWith('mili-v1')) throw new Error(`前端诊断异常：${state.frontend}`)
+  if (!state.frontend?.startsWith('mili-v2')) throw new Error(`前端诊断异常：${state.frontend}`)
   await cdp.evaluate(`document.querySelector('.play-btn').click()`)
   console.log('mili 轻量音色：默认选择、下载、朗读、高亮全部通过')
 }

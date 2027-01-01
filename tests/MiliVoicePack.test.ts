@@ -19,6 +19,7 @@ const manifest = JSON.parse(
     engine?: string
     lang?: string
     name: string
+    version: string
     license: { label: string; commercialUse: boolean }
     totalBytes: number
     model: { type: string; config: Record<string, string | number>; warmupText?: string }
@@ -48,7 +49,10 @@ describe('mili 轻量音色包（苏晴）', () => {
       lang: 'zh',
       name: '苏晴 · 轻量',
       license: { label: 'Apache-2.0', commercialUse: true },
-      model: { type: 'mili', config: { yomi: 'yomi.gguf', voice: 'suqing.gguf' } },
+      model: {
+        type: 'mili',
+        config: { yomi: 'yomi.gguf', trunk: 'trunk.gguf', voice: 'suqing.film.gguf' },
+      },
     })
     expect(pack.voices).toEqual([
       expect.objectContaining({ id: 'mili-suqing', label: '苏晴', speakerId: 0, sampleRate: 24000 }),
@@ -56,7 +60,12 @@ describe('mili 轻量音色包（苏晴）', () => {
   })
 
   it('ships only Suqing plus the shared yomi model and keeps the pack small', () => {
-    expect(pack.files.map((file) => file.name)).toEqual(['yomi.gguf', 'suqing.gguf'])
+    expect(pack.files.map((file) => file.name)).toEqual([
+      'yomi.gguf',
+      'trunk.gguf',
+      'suqing.film.gguf',
+    ])
+    expect(pack.version).toBe('2026.12.31')
     expect(pack.files.reduce((sum, file) => sum + file.bytes, 0)).toBe(pack.totalBytes)
     expect(pack.totalBytes).toBeLessThan(8 * 1024 * 1024)
     for (const file of pack.files) checkFile(file)

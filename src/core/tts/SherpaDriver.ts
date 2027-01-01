@@ -322,7 +322,7 @@ function synthesisKey(
       (engine === 'sherpa' && lang === 'zh'
         ? 'matcha-g2p-v1'
         : engine === 'mili'
-          ? 'mili-v1'
+          ? 'mili-v2'
           : 'native')
   return `${engine}|${lang}|${speakerId}|${rate.toFixed(2)}|${silenceScale.toFixed(
     2,

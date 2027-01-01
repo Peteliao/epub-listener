@@ -39,6 +39,9 @@ function shushengPwa(): Plugin {
       for (const path of [
         'public/models/manifest.json',
         'public/workers/sherpa-tts.worker.js',
+        'public/workers/hojo-tts.worker.js',
+        'public/workers/mili-tts.worker.js',
+        'public/workers/mili-token-patch.js',
         'public/sample.epub',
       ]) {
         try {

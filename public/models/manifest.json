@@ -797,20 +797,21 @@
       "engine": "mili",
       "lang": "zh",
       "name": "苏晴 · 轻量",
-      "version": "2026.12.29",
-      "description": "10 MB 超轻量离线女声，24 kHz，初始化约 1 秒，合成约 20 倍实时",
+      "version": "2026.12.31",
+      "description": "约 12 MB 超轻量离线女声，24 kHz，r2 重训音色，初始化约 1 秒，合成约 20 倍实时",
       "license": {
         "label": "Apache-2.0",
         "commercialUse": true,
         "url": "https://github.com/kevinzhow/mili-tts",
-        "notice": "mili-tts 代码、权重与苏晴音色由 Kevin Zhou 以 Apache-2.0 释出；随包许可证见 models/mili-zh-suqing/LICENSE 与 NOTICE。"
+        "notice": "mili-tts v0.3.1 代码、权重与苏晴音色由 Kevin Zhou 以 Apache-2.0 释出；随包许可证见 models/mili-zh-suqing/LICENSE 与 NOTICE。"
       },
       "baseUrl": "models/mili-zh-suqing/",
       "model": {
         "type": "mili",
         "config": {
           "yomi": "yomi.gguf",
-          "voice": "suqing.gguf"
+          "trunk": "trunk.gguf",
+          "voice": "suqing.film.gguf"
         },
         "warmupText": "你好，欢迎收听。"
       },
@@ -820,22 +821,28 @@
           "speakerId": 0,
           "sampleRate": 24000,
           "label": "苏晴",
-          "description": "轻量女声，10 MB 音色包，启动快、极省内存，适合默认随身听书"
+          "description": "轻量女声，约 12 MB 音色包，启动快、极省内存，适合默认随身听书"
         }
       ],
-      "totalBytes": 7023808,
+      "totalBytes": 7165728,
       "files": [
         {
           "name": "yomi.gguf",
           "url": "models/mili-zh-suqing/yomi.gguf",
           "bytes": 1969088,
-          "sha256": "7dc78a5d8e5f6b6b7859f724ca53c3cd6666f760fd0d9bf8d4330fc971e34476"
+          "sha256": "fe32d8f5f578ffae197ff47a2e3851adc4b15ceafe1a2394245f40fe69d10a7d"
         },
         {
-          "name": "suqing.gguf",
-          "url": "models/mili-zh-suqing/suqing.gguf",
-          "bytes": 5054720,
-          "sha256": "4bb9cca9b5d9ebbce627920893adddd4f0a4cd34e7c550fa536871c3f342db2b"
+          "name": "trunk.gguf",
+          "url": "models/mili-zh-suqing/trunk.gguf",
+          "bytes": 5067648,
+          "sha256": "7d906c8c849f80d1bec8a5b61e368c3bcbd0ac3d2d1cdcf8dfcf5fe550d3b5a6"
+        },
+        {
+          "name": "suqing.film.gguf",
+          "url": "models/mili-zh-suqing/suqing.film.gguf",
+          "bytes": 128992,
+          "sha256": "0bda8bbb64a0ef5a8d24eca13f08332145273f5da3faa57625a42e9263547c08"
         }
       ]
     }
@@ -878,21 +885,21 @@
     ]
   },
   "miliRuntime": {
-    "version": "mili-tts-wasm-simd-1",
+    "version": "mili-tts-zh-en-v0.3.1-simd-1",
     "baseUrl": "mili/runtime/",
-    "bytes": 3437080,
+    "bytes": 4650331,
     "files": [
       {
         "name": "glue",
         "url": "mili/runtime/mili-glue.js",
-        "bytes": 23505,
-        "sha256": "cd0c0c9bce400703b791926ff47cc1a012d59f7f794d54a66a713792c4329b08"
+        "bytes": 23727,
+        "sha256": "bd991ea44e9e900ae4f000dd9599a307e5344367ac7f867ce79feeaa3f1a5f37"
       },
       {
         "name": "wasm",
         "url": "mili/runtime/mili-simd.wasm",
-        "bytes": 3413575,
-        "sha256": "a54f30ebb635c4aa0968ab2d198093608f61a467e6a31ac51ce67e3a30f627b2"
+        "bytes": 4626604,
+        "sha256": "612e7b20b9ad53610a1c6014bef34e302521157c023c0b659241133bf08544e1"
       }
     ]
   }

@@ -8,9 +8,6 @@ Upstream and third-party notices:
 1. Acoustic network, source-filter vocoder, training skeleton, and runtime wire format:
    - Derived from simulacra-inc/chibi-tts (MIT / Apache License 2.0)
      https://github.com/simulacra-inc/chibi-tts
-     chibi-tts in turn began from the code of tiny-voca by Muhammed Nazeem (n4ze3m)
-     (Apache License 2.0)
-     https://github.com/n4ze3m/tiny-voca
    - Exported layout-2 GGUF files use wire-format header keys compatible with
      simulacra-inc/chibi-runtime (MIT / Apache License 2.0)
      https://github.com/simulacra-inc/chibi-runtime
@@ -29,8 +26,8 @@ Upstream and third-party notices:
    - AISHELL-3 Mandarin multi-speaker speech corpus (OpenSLR SLR93, Apache License 2.0)
      https://www.openslr.org/93/
    - Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign and Qwen/Qwen3-TTS-12Hz-1.7B-Base
-     (Apache License 2.0; synthetic voice teacher for the custom voices `suqing` and
-     `linxi`, female, and `luchuan`, male)
+     (Apache License 2.0; synthetic voice teacher for the `linxi` female,
+     `suqing` female, and `luchuan` male custom voices)
    - kakaobrain/g2pM Chinese Polyphone with Pinyin (CPP) benchmark (Apache License 2.0)
      and Wikipedia Chinese CC-BY-SA-4.0 / Apache-2.0 distilled disambiguation data
      for `mili-yomi-zh`

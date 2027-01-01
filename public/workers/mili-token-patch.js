@@ -1,6 +1,7 @@
 // Token-level pronunciation overlay for the mili worker (P1).
 //
-// mili's Rust frontend produces a `zh-l1-1` token stream per sentence:
+// mili's Rust frontend produces a `zh-en-l1-1` token stream per sentence
+// (v0.3.x; `zh-l1-1` had the same Mandarin initial/final symbols for Han):
 // `{ symbols: string[], tones: number[], pinyin: string[], symbol_spans }`.
 // Every Chinese syllable is one optional initial symbol + one final symbol; the
 // final carries the tone (5 = neutral). This file maps the app's overlay rows

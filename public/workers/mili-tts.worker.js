@@ -1,9 +1,15 @@
 // mili-tts offline worker (module worker).
 //
-// Runs the Rust/WASM Mandarin frontend + yomi + the voice GGUF away from the
-// page thread, mirroring the driver protocol used by sherpa-tts.worker.js.
-// Audio is returned as raw Float32 PCM at 24 kHz; the driver turns it into an
-// AudioBuffer with the usual MediaSession / lock-screen pipeline.
+// Runs the Rust/WASM frontend + yomi + the frozen trunk and FiLM voice adapter
+// away from the page thread, mirroring the driver protocol used by
+// sherpa-tts.worker.js. Audio is returned as raw Float32 PCM at 24 kHz; the
+// driver turns it into an AudioBuffer with the usual MediaSession / lock-screen
+// pipeline.
+//
+// mili-tts v0.3.x (zh-en-l1-1) loads one shared trunk plus a small `.film.gguf`
+// adapter per voice. Runtime <= 0.1.0 (single self-contained voice GGUF) is
+// still accepted as a fallback so an offline install with the previous manifest
+// keeps working until its next online refresh.
 //
 // Message-in : init (files, runtimeFiles, cacheName, lexiconOverlay, model),
 //              synth (jobId, text, speed, speakerId, volume, dialogueGapMs…),
@@ -15,7 +21,8 @@ const SAMPLE_RATE = 24000
 const DEFAULT_SEED = 42
 
 let mili = null
-let modelIndex = -1
+let voiceHandle = -1
+let legacyRuntime = false
 let sampleRate = SAMPLE_RATE
 let overlay = null
 let signature = ''
@@ -93,12 +100,19 @@ function findRuntimeFile(files, pattern, label) {
   return file
 }
 
+function speakSentence(instance, symbols, tones, handle, legacy, speakerId, speed) {
+  return legacy
+    ? instance.speak(symbols, tones, handle, speakerId, speed, 0, DEFAULT_SEED)
+    : instance.speak(symbols, tones, handle, speed, 0, DEFAULT_SEED)
+}
+
 function disposeState() {
   if (mili) {
     try { mili.free() } catch { /* already released */ }
   }
   mili = null
-  modelIndex = -1
+  voiceHandle = -1
+  legacyRuntime = false
   signature = ''
   overlay = null
 }
@@ -110,8 +124,17 @@ async function handleInit(message) {
   if (!Array.isArray(runtimeFiles) || !runtimeFiles.length) throw new Error('模型清单缺少离线运行时。')
   const config = message.model && message.model.config ? message.model.config : {}
   const yomiFile = findFile(files, typeof config.yomi === 'string' ? config.yomi : 'yomi.gguf')
-  const voiceFile = findFile(files, typeof config.voice === 'string' ? config.voice : 'suqing.gguf')
-  const nextSignature = `${message.packId || ''}|${message.packVersion || ''}|${voiceFile.url}|${yomiFile.url}|${message.runtimeVersion || ''}`
+  const trunkFile =
+    typeof config.trunk === 'string' ? findFile(files, config.trunk) : null
+  const voiceFile = findFile(
+    files,
+    typeof config.voice === 'string'
+      ? config.voice
+      : trunkFile
+        ? 'suqing.film.gguf'
+        : 'suqing.gguf',
+  )
+  const nextSignature = `${message.packId || ''}|${message.packVersion || ''}|${voiceFile.url}|${yomiFile.url}|${(trunkFile && trunkFile.url) || ''}|${message.runtimeVersion || ''}`
   const nextOverlay = message.lexiconOverlay || ''
   if (mili && signature === nextSignature) {
     // Same pack & voice: only the overlay may have changed (curated table or
@@ -127,11 +150,12 @@ async function handleInit(message) {
   const glueFile = findRuntimeFile(runtimeFiles, /\.js(?:$|\?)/, '脚本')
   const wasmFile = findRuntimeFile(runtimeFiles, /\.wasm(?:$|\?)/, '模块')
 
-  const [glueBytes, wasmBytes, yomiBytes, voiceBytes] = await Promise.all([
+  const [glueBytes, wasmBytes, yomiBytes, voiceBytes, trunkBytes] = await Promise.all([
     readCached(message.cacheName, glueFile),
     readCached(message.cacheName, wasmFile),
     readCached(message.cacheName, yomiFile),
     readCached(message.cacheName, voiceFile),
+    trunkFile ? readCached(message.cacheName, trunkFile) : Promise.resolve(null),
   ])
 
   const glueText = new TextDecoder().decode(glueBytes)
@@ -145,21 +169,38 @@ async function handleInit(message) {
   await runtime.default({ module_or_path: wasmBytes })
   const instance = new runtime.Mili()
   instance.load_yomi(yomiBytes)
-  const at = runtime.reserve(voiceBytes.length)
-  new Uint8Array(runtime.wasm_memory().buffer, at, voiceBytes.length).set(voiceBytes)
-  const index = instance.load_voice()
+  const loadReserved = (bytes, method) => {
+    const at = runtime.reserve(bytes.length)
+    new Uint8Array(runtime.wasm_memory().buffer, at, bytes.length).set(bytes)
+    return instance[method]()
+  }
+  let handle
+  let legacy = false
+  if (
+    trunkBytes &&
+    typeof instance.load_trunk === 'function' &&
+    typeof instance.load_adapter === 'function'
+  ) {
+    // v0.3.x: shared zh-en trunk + per-voice FiLM adapter.
+    loadReserved(trunkBytes, 'load_trunk')
+    handle = loadReserved(voiceBytes, 'load_adapter')
+  } else {
+    // Legacy single-file voice (v0.1.0 runtime keeps `load_voice`).
+    legacy = true
+    handle = loadReserved(voiceBytes, 'load_voice')
+  }
   const initMs = Math.round(performance.now() - started)
 
   const warmStarted = performance.now()
   try {
-    const warm = instance.speak(
+    const warm = speakSentence(
+      instance,
       ['<bos>', 'a', '<eos>'],
       new Uint8Array([0, 1, 0]),
-      index,
+      handle,
+      legacy,
       0,
-      1,
-      0,
-      0,
+      0.98,
     )
     warm.free()
   } catch {
@@ -168,7 +209,8 @@ async function handleInit(message) {
   const warmupMs = Math.round(performance.now() - warmStarted)
 
   mili = instance
-  modelIndex = index
+  voiceHandle = handle
+  legacyRuntime = legacy
   sampleRate = instance.sample_rate() || SAMPLE_RATE
   overlay = globalThis.MiliTokenPatch.parseOverlay(nextOverlay)
   signature = nextSignature
@@ -222,14 +264,21 @@ function synthesizeText(text, message, stopped) {
     }
     for (const sentence of sentences) {
       if (stopped()) return null
-      const speech = mili.speak(
+      // v0.3.x reports a per-language calibrated speed (zh 0.98 / en 0.92 /
+      // cs 0.95); the upstream demo multiplies the user speed by it. Legacy
+      // single-voice frontends emitted no default_speed.
+      const languageSpeed =
+        !legacyRuntime && Number.isFinite(sentence.default_speed) && sentence.default_speed > 0
+          ? Math.max(0.25, Math.min(4, speed * sentence.default_speed))
+          : speed
+      const speech = speakSentence(
+        mili,
         sentence.symbols,
         Uint8Array.from(sentence.tones),
-        modelIndex,
+        voiceHandle,
+        legacyRuntime,
         message.speakerId | 0,
-        speed,
-        0,
-        DEFAULT_SEED,
+        languageSpeed,
       )
       let audio
       try {
@@ -275,7 +324,7 @@ async function handleSynth(message) {
         samples: result.samples.buffer,
         sampleRate,
         synthMs,
-        frontend: 'mili-v1',
+        frontend: legacyRuntime ? 'mili-v1' : 'mili-v2',
         tokenCount: result.tokenCount,
         parts: result.parts,
       },
