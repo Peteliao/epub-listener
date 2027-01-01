@@ -24,7 +24,7 @@
 - **双朗读引擎**：浏览器自带系统语音，或离线 sherpa-onnx / Hojo AI 音色
 - **iOS 锁屏续读**：使用离线 AI 音色时，iPhone 锁屏后仍可继续朗读，锁屏界面支持播放、暂停和上一句/下一句
 - **锁屏保护**：iOS 锁屏且英文走系统语音时，默认跳过英文段，解锁后恢复并提示跳过数量
-- **多套离线音色**：林溪（mili 轻量 r2，默认，含苏晴、陆川，中英混读）、山岚、小雅、初晴、AISHELL-3 精选、Hojo 双语，以及英文 Kristin
+- **多套离线音色**：林溪（mili 轻量 r2，默认，含苏晴、陆川，中英混读）、山岚、小雅、初晴、AISHELL-3 精选、Hojo 双语、绿豆（89 KB 极轻量中文），以及英文 Kristin
 - **中文读音覆盖**：人工核过的多音字词表、整书自动读音、EPUB 注音、用户即时纠错按优先级合并；读音反馈可在本机记录并导出候选
 - **英文朗读优化**：数字、年份、日期、时间、货币、小数、序数、常见缩写与符号转成英文读法；词典外生词按字母拼读
 - **节奏控制**：同段短句连读、三档停顿、对话引号独立成句，数字、百分比、分数、单位与电话号码规范化
@@ -73,6 +73,8 @@ iPhone 锁屏后，浏览器通常会暂停网页里的系统语音与 Web Audio
 
 英文朗读前会做文本归一化：数字、年份、日期、时间、货币、小数、序数、常见缩写和符号转换成英文读法；词典外的生词按字母拼读，不会静默丢失。英文音量（60%–120%）和英文语速（0.6–1.4×）可独立调节，对离线与系统英文都生效。
 
+绿豆 TTS 为纯中文音色，且自带独立的 10 KB 拼音模型（不接入应用的读音覆盖表与整书自动读音）：中文按绿豆自带 G2P 合成，英文段落自动交给系统英文音色，因此锁屏时默认跳过英文；需要全离线中英混读时请选用 mili 轻量、Hojo 双语或山岚 + Kristin。
+
 ## 离线音色包
 
 音色包在应用内按需下载，下载后完全在本机合成，文本不会发送给第三方语音服务。所有模型文件在下载时做 SHA-256 完整性校验；具体许可以 [`public/models/manifest.json`](public/models/manifest.json) 与 [`public/models/NOTICE.md`](public/models/NOTICE.md) 为准。
@@ -82,18 +84,19 @@ iPhone 锁屏后，浏览器通常会暂停网页里的系统语音与 Web Audio
 | mili 轻量（mili） | 林溪（默认）、苏晴、陆川（中英双语） | Apache-2.0 | 约 7.4 MB（另共享约 4.7 MB 运行时，合计约 12.1 MB） |
 | 山岚（Matcha Baker） | 山岚 | **仅限非商业** | 约 131 MB |
 | 小雅（Piper） | 小雅 | **仅限非商业** | 约 66 MB |
+| 绿豆 TTS（lvdou） | 绿豆 | **仅限非商业** | 约 0.1 MB（语音 89 KB + 拼音 10 KB；另共享约 29 KB 运行时） |
 | 初晴（Piper） | 初晴 | CC0 / MIT | 约 66 MB |
 | AISHELL-3 精选（Piper） | 青禾、照月、松涛、远川 | Apache-2.0 | 约 80 MB |
 | Hojo 双语 | 岚一、岚二 + 13 个英文声音 | Apache-2.0 | 完整版约 284 MB；移动 int8 约 190 MB |
 | 英文 Kristin（Piper） | Kristin | 公有领域 / MIT | 约 26 MB |
 
-Sherpa 音色包共享同一份约 15 MB 的 WASM 运行时，只下载一次；mili 轻量音色使用自己的约 4.7 MB 单线程 WASM 运行时（24 kHz）；Hojo 使用约 12 MB 的独立 ONNX Runtime Web 运行时。桌面端默认使用 Hojo 完整版，移动端自动使用 int8 轻量版。
+Sherpa 音色包共享同一份约 15 MB 的 WASM 运行时，只下载一次；mili 轻量音色使用自己的约 4.7 MB 单线程 WASM 运行时（24 kHz）；Hojo 使用约 12 MB 的独立 ONNX Runtime Web 运行时；绿豆使用两枚自带的极简 WASM 模块（语音 16 KB + 拼音 13 KB，合计约 29 KB，无独立 JS glue）。桌面端默认使用 Hojo 完整版，移动端自动使用 int8 轻量版。
 
-> 山岚与小雅的训练数据为**非商业**许可，不能用于商业产品。初晴、AISHELL-3 精选、Hojo 与英文 Kristin 可用于商业场景，但正式发布前仍建议完成法务复核。
+> 山岚、小雅与绿豆的模型（含绿豆的拼音模型）为**非商业**许可，基于标贝 BZNSYP 语料训练，不能用于商业产品；绿豆引擎代码为 MIT。初晴、AISHELL-3 精选、Hojo 与英文 Kristin 可用于商业场景，但正式发布前仍建议完成法务复核。
 >
 > 新安装默认离线音色为「林溪」（mili 轻量，Apache-2.0，约 12 MB，已更新至 mili-tts v0.3.2：r2 重训音色、yomi v3 前端与 126 KiB FiLM 音色适配器，v0.3.2 为纯前端更新——韵律词边界约束与语法轻声（个 / 里 / 上），权重与 v0.3.1 完全一致）。该音色包为中英双语，内置林溪（默认）、苏晴、陆川三套声线：林溪最适合长时间听书，苏晴与陆川需在音色设置中手动选择；选中后中文、英文段落与中英混排都由本机同一声线合成，切回山岚等单语中文音色时英文需另配 Kristin 或使用系统语音。
 
-Sherpa-onnx、foliate-js 等第三方组件的许可见 [`public/sherpa/NOTICE.md`](public/sherpa/NOTICE.md) 与 [`src/vendor/foliate-js/NOTICE.md`](src/vendor/foliate-js/NOTICE.md)。
+Sherpa-onnx、mili、绿豆、Hojo、foliate-js 等第三方组件的许可见 [`public/sherpa/NOTICE.md`](public/sherpa/NOTICE.md)、[`public/lvdou/NOTICE.md`](public/lvdou/NOTICE.md) 与 [`src/vendor/foliate-js/NOTICE.md`](src/vendor/foliate-js/NOTICE.md)。
 
 ## 本地开发
 
@@ -128,6 +131,8 @@ public/
   models/        音色包与 manifest.json
   sherpa/        共享 sherpa-onnx WASM 运行时
   hojo/          Hojo ONNX Runtime Web 运行时
+  mili/          mili 轻量 WASM 运行时
+  lvdou/         绿豆 TTS WASM 运行时（语音 + 拼音 G2P）
 scripts/         开发期读音审计与评测脚本（不进入应用包）
 tests/           Vitest 测试与固定语料
 ```
@@ -298,7 +303,8 @@ iPhone / iPad 用 Safari 打开后点「分享」→「添加到主屏幕」；A
 - 锁屏续读仅在 iPhone（iOS 18）Safari 与主屏 PWA 验证，其他平台未做同等保证
 - 同时驻留中文与英文离线音色会增加内存占用，内存较小的设备可以只下载常用语言
 - 手机上点按正文用于跳转朗读，暂不能长按选中正文文字
-- 离线 AI 模式需要支持 WebAssembly SIMD 的现代浏览器；系统语音模式的可用性取决于设备语音包
+- 离线 AI 模式需要支持 WebAssembly SIMD 的现代浏览器（绿豆的 WASM 仅用基础指令，不依赖 SIMD）；系统语音模式的可用性取决于设备语音包
+- 绿豆 TTS 仅支持中文且不读取应用的读音覆盖表，英文段落回落系统语音；模型仅限非商业使用
 
 ## 反馈与贡献
 

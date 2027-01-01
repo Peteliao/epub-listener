@@ -192,6 +192,13 @@ const englishVoicePack = computed<AiPackStatus | null>(() => {
 const englishPackReady = computed(
   () => englishVoicePack.value?.phase === 'ready',
 )
+// 离线英文只有在所选中文音色拥有同引擎英文声线时才真正生效（如 mili / Hojo
+// 双语包，或山岚 + Kristin）。纯中文引擎（绿豆）没有英文声线，英文段落回落
+// 系统语音，不能把已下载的 Kristin 当作当前生效的英文离线音色。
+const englishVoiceAvailable = computed(() => Boolean(props.ai?.englishVoice))
+const englishOfflineReady = computed(
+  () => englishVoiceAvailable.value && englishPackReady.value,
+)
 const aiDownloading = computed(
   () =>
     Boolean(
@@ -218,7 +225,7 @@ const chinesePacks = computed<AiPackStatus[]>(() => {
 })
 const selectedVoiceId = computed(() => props.ai?.selectedVoiceId ?? null)
 const englishAiActive = computed(
-  () => props.settings.englishAi && englishPackReady.value,
+  () => props.settings.englishAi && englishOfflineReady.value,
 )
 const sherpaEnglishSelected = computed(
   () =>
@@ -258,6 +265,9 @@ const chineseOfflineReady = computed(
 
 const chineseRouteLabel = computed(() => {
   if (speechMode.value === 'system') return '系统语音'
+  if (speechMode.value === 'all-offline' && aiReady.value) {
+    return `离线 · ${aiVoiceLabel.value}`
+  }
   return chineseOfflineReady.value
     ? `离线 · ${aiVoiceLabel.value}`
     : '系统语音（离线音色未就绪）'
@@ -287,7 +297,11 @@ const zhOfflineDesc = computed(() =>
 )
 
 const allOfflineDesc = computed(() => {
-  if (aiReady.value) return '中英文都由本机合成，锁屏后可以继续朗读'
+  if (aiReady.value) {
+    return englishOfflineReady.value
+      ? '中英文都由本机合成，锁屏后可以继续朗读'
+      : '中文由本机合成；英文仍用系统语音，锁屏时默认跳过英文'
+  }
   if (englishPackReady.value) return '英文音色已就绪；中文仍需下载音色包'
   return '需要先下载一个离线音色包'
 })
@@ -321,6 +335,9 @@ const systemVoiceStatus = computed(() =>
 const englishAiNote = computed(() => {
   if (speechMode.value !== 'all-offline') {
     return '仅在「全部离线 AI」方式下生效；当前英文走系统语音。'
+  }
+  if (!englishVoiceAvailable.value) {
+    return '当前中文音色为纯中文，英文段落仍用系统英文语音，锁屏时默认跳过；切换到山岚、mili 或 Hojo 等支持英文离线的中文音色后可用。'
   }
   if (!props.settings.englishAi) return '已关闭：英文段落改用系统英文语音。'
   if (englishPackReady.value) {
@@ -1310,7 +1327,7 @@ function removeEnglishPack(): void {
           :note="englishAiNote"
           :checked="settings.englishAi"
           :dirty="isDirty('englishAi')"
-          :disabled="speechMode !== 'all-offline'"
+          :disabled="speechMode !== 'all-offline' || !englishVoiceAvailable"
           @toggle="emit('patch', { englishAi: !settings.englishAi })"
           @revert="revert('englishAi')"
         />

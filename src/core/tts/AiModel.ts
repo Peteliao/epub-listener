@@ -11,9 +11,9 @@ export type AiPhase =
 
 export type AiPackPhase = 'missing' | 'downloading' | 'ready' | 'error'
 
-export type AiModelType = 'vits' | 'matcha' | 'kokoro' | 'hojo' | 'mili'
+export type AiModelType = 'vits' | 'matcha' | 'kokoro' | 'hojo' | 'mili' | 'lvdou'
 
-export type AiEngine = 'sherpa' | 'hojo' | 'mili'
+export type AiEngine = 'sherpa' | 'hojo' | 'mili' | 'lvdou'
 
 export interface AiPackLicense {
   label: string
@@ -249,6 +249,7 @@ interface AiManifest {
   runtime: ManifestRuntime
   hojoRuntime?: ManifestRuntime
   miliRuntime?: ManifestRuntime
+  lvdouRuntime?: ManifestRuntime
   packs: ManifestPack[]
 }
 
@@ -275,7 +276,7 @@ const LEGACY_MANIFEST_STORAGE_KEYS = [
 const CACHE_PREFIX = 'shusheng-tts-'
 const MODEL_CACHE_PREFIX = `${CACHE_PREFIX}model-`
 const RUNTIME_CACHE_PREFIX = `${CACHE_PREFIX}runtime-`
-const MODEL_TYPES: readonly AiModelType[] = ['vits', 'matcha', 'kokoro', 'hojo', 'mili']
+const MODEL_TYPES: readonly AiModelType[] = ['vits', 'matcha', 'kokoro', 'hojo', 'mili', 'lvdou']
 
 function resolveUrl(path: string): string {
   const base = new URL(import.meta.env.BASE_URL, document.baseURI)
@@ -453,7 +454,10 @@ function isManifestPack(value: unknown): value is ManifestPack {
     typeof pack.version !== 'string' ||
     pack.version.length === 0 ||
     typeof pack.description !== 'string' ||
-    (engine !== 'sherpa' && engine !== 'hojo' && engine !== 'mili') ||
+    (engine !== 'sherpa' &&
+      engine !== 'hojo' &&
+      engine !== 'mili' &&
+      engine !== 'lvdou') ||
     (pack.lang !== undefined &&
       pack.lang !== 'zh' &&
       pack.lang !== 'en' &&
@@ -531,6 +535,24 @@ function isManifestPack(value: unknown): value is ManifestPack {
     ) {
       return false
     }
+    const fileBytes = files.reduce((total, file) => total + file.bytes, 0)
+    return fileBytes === pack.totalBytes
+  }
+  if (engine === 'lvdou') {
+    // 绿豆 TTS is a Chinese-only engine: the 89 KB LVD2 voice model and the
+    // 10 KB pinyin G2P model ship in the pack, while both WASM modules live in
+    // the shared lvdouRuntime cache.
+    if (pack.lang !== undefined && pack.lang !== 'zh') return false
+    if (pack.model.type !== 'lvdou') return false
+    if (
+      !Array.isArray(files) ||
+      files.length === 0 ||
+      !files.every(isManifestFile) ||
+      new Set(files.map((file) => file.name)).size !== files.length
+    ) {
+      return false
+    }
+    if (voices.some((voice) => voice.lang === 'en')) return false
     const fileBytes = files.reduce((total, file) => total + file.bytes, 0)
     return fileBytes === pack.totalBytes
   }
@@ -623,6 +645,11 @@ function isManifest(value: unknown): value is AiManifest {
     if (!isManifestRuntime(manifest.miliRuntime)) return false
     if (!manifest.miliRuntime.files?.length) return false
   }
+  const hasLvdou = packs.some((pack) => (pack.engine ?? 'sherpa') === 'lvdou')
+  if (hasLvdou) {
+    if (!isManifestRuntime(manifest.lvdouRuntime)) return false
+    if (!manifest.lvdouRuntime.files?.length) return false
+  }
   const packIds = new Set(packs.map((pack) => pack.id))
   if (packIds.size !== packs.length) return false
   const voiceIds = new Set<string>()
@@ -633,6 +660,11 @@ function isManifest(value: unknown): value is AiManifest {
     }
   }
   return true
+}
+
+/** Pure manifest gate used by startup and the manifest regression test. */
+export function isValidAiManifest(value: unknown): boolean {
+  return isManifest(value)
 }
 
 function supportsAi(): boolean {
@@ -693,6 +725,7 @@ function runtimeFor(
 ): ManifestRuntime | null {
   if (engine === 'hojo') return manifest.hojoRuntime ?? null
   if (engine === 'mili') return manifest.miliRuntime ?? null
+  if (engine === 'lvdou') return manifest.lvdouRuntime ?? null
   return manifest.runtime
 }
 
@@ -1014,7 +1047,7 @@ export class AiModelManager {
       files,
     }
 
-    if (engine === 'hojo' || engine === 'mili') {
+    if (engine === 'hojo' || engine === 'mili' || engine === 'lvdou') {
       return {
         ...common,
         runtimeFiles: runtimeFiles(runtime).map((file) => ({

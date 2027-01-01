@@ -42,6 +42,7 @@ function shushengPwa(): Plugin {
         'public/workers/hojo-tts.worker.js',
         'public/workers/mili-tts.worker.js',
         'public/workers/mili-token-patch.js',
+        'public/workers/lvdou-tts.worker.js',
         'public/sample.epub',
       ]) {
         try {

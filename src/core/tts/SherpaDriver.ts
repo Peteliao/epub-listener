@@ -328,7 +328,9 @@ function synthesisKey(
         ? 'matcha-g2p-v1'
         : engine === 'mili'
           ? 'mili-v3'
-          : 'native')
+          : engine === 'lvdou'
+            ? 'lvdou-g2p'
+            : 'native')
   return `${engine}|${lang}|${speakerId}|${rate.toFixed(2)}|${silenceScale.toFixed(
     2,
   )}|${volume.toFixed(2)}|${frontend}|${dialogueGapMs}|${pauseScale.toFixed(2)}|${text}`
@@ -369,6 +371,7 @@ function noiseScaleOf(pack: AiRuntimeConfig): number | null {
 function workerUrl(engine: AiEngine): string {
   const base = new URL(import.meta.env.BASE_URL, document.baseURI)
   if (engine === 'mili') return new URL('workers/mili-tts.worker.js', base).href
+  if (engine === 'lvdou') return new URL('workers/lvdou-tts.worker.js', base).href
   return new URL(
     engine === 'hojo' ? 'workers/hojo-tts.worker.js' : 'workers/sherpa-tts.worker.js',
     base,
@@ -1202,7 +1205,7 @@ export class SherpaDriver {
         runtimeBaseUrl: pack.runtimeBaseUrl,
         runtimeVersion: pack.runtimeVersion,
       }
-      if (engine === 'hojo' || engine === 'mili') {
+      if (engine === 'hojo' || engine === 'mili' || engine === 'lvdou') {
         message.runtimeFiles = pack.runtimeFiles
       } else {
         message.glueUrl = pack.glueUrl

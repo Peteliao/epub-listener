@@ -26,6 +26,7 @@ const SHELL_ASSETS = [
   'workers/hojo-tts.worker.js',
   'workers/mili-tts.worker.js',
   'workers/mili-token-patch.js',
+  'workers/lvdou-tts.worker.js',
   'sample.epub',
 ].map(toUrl)
 
@@ -347,7 +348,8 @@ async function handleRequest(event) {
   if (
     path.includes('/sherpa/runtime/') ||
     path.includes('/hojo/runtime/') ||
-    path.includes('/mili/runtime/')
+    path.includes('/mili/runtime/') ||
+    path.includes('/lvdou/runtime/')
   ) {
     event.respondWith(handleTtsRuntime(request))
     return

@@ -907,6 +907,54 @@
           "sha256": "6e58988e787758a763e47332b47d80ca2c78d8492eabbaed4d6e4835bc118df6"
         }
       ]
+    },
+    {
+      "id": "lvdou-zh-89kb",
+      "engine": "lvdou",
+      "lang": "zh",
+      "name": "绿豆 TTS",
+      "version": "2027.01.01",
+      "description": "约 126 KB 的极轻量中文女声（语音模型 89 KB + 拼音模型 10 KB），24 kHz，加载与合成极快，适合低配置设备",
+      "license": {
+        "label": "仅限非商业",
+        "commercialUse": false,
+        "url": "https://github.com/di404/lvdou-tts/blob/main/MODEL_LICENSE.md",
+        "notice": "绿豆 TTS 语音与拼音模型基于标贝 BZNSYP 语料训练，仅限非商业使用；代码 MIT，模型许可见 models/lvdou-zh-89kb/NOTICE。"
+      },
+      "baseUrl": "models/lvdou-zh-89kb/",
+      "model": {
+        "type": "lvdou",
+        "config": {
+          "model": "lvdou.lvd",
+          "g2p": "g2p.zg2u"
+        },
+        "warmupText": "你好，欢迎收听。"
+      },
+      "voices": [
+        {
+          "id": "lvdou",
+          "lang": "zh",
+          "speakerId": 0,
+          "sampleRate": 24000,
+          "label": "绿豆",
+          "description": "清晰女声，字正腔圆；模型只有 89 KB，合成速度极快，吐字与语调较朴素"
+        }
+      ],
+      "totalBytes": 99481,
+      "files": [
+        {
+          "name": "lvdou.lvd",
+          "url": "models/lvdou-zh-89kb/lvdou.lvd",
+          "bytes": 89163,
+          "sha256": "b7d9b5d5dad1d80b877dc22a794da64b4a0d1b809b554a6d5dfd866049e1a018"
+        },
+        {
+          "name": "g2p.zg2u",
+          "url": "models/lvdou-zh-89kb/g2p.zg2u",
+          "bytes": 10318,
+          "sha256": "59e8220039d0d700eecd64b282f7c0dd949efdb1ff514ee8667d17dfcc5a1cbb"
+        }
+      ]
     }
   ],
   "hojoRuntime": {
@@ -962,6 +1010,25 @@
         "url": "mili/runtime/mili-simd.wasm",
         "bytes": 4667136,
         "sha256": "68dad90c804a0be887ccbd106c48b1ede9759f007fa6cf27632700c9e3b34f9e"
+      }
+    ]
+  },
+  "lvdouRuntime": {
+    "version": "lvdou-web-2027.01.01",
+    "baseUrl": "lvdou/runtime/",
+    "bytes": 29181,
+    "files": [
+      {
+        "name": "lvdou.wasm",
+        "url": "lvdou/runtime/lvdou.wasm",
+        "bytes": 16114,
+        "sha256": "3da94d0723a08aeb4fa9cb026f9c6d62a7b48ef4d90d1aca4026a8ae74461c09"
+      },
+      {
+        "name": "g2p.wasm",
+        "url": "lvdou/runtime/g2p.wasm",
+        "bytes": 13067,
+        "sha256": "bc6378f6ffcf4235557e7277f86ec79e8eae0169c06f4d73864e826b57c2c62a"
       }
     ]
   }

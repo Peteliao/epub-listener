@@ -14,6 +14,7 @@ and kept in Cache Storage on the device.
 | AISHELL-3 精选 (`piper-zh-aishell3`) | 青禾、照月、松涛、远川 | [Piper AISHELL-3 conversion](https://huggingface.co/writeAPoemForYou/piper-voices-zh-AISHELL-3) | Apache-2.0 (AISHELL-3 data and model) + MIT frontend |
 | Hojo 双语 (`hojo-light`) | 岚一、岚二 + 13 English voices | [Hojo-TTS-Light-40M](https://huggingface.co/HojoAI/Hojo-TTS-Light-40M) | Apache-2.0. The mobile int8 LM is the community quantisation [`nocmt/Hojo-TTS-Light-40M-INT8`](https://huggingface.co/nocmt/Hojo-TTS-Light-40M-INT8); decoder and FineLocal stay fp32. |
 | English · Kristin (`piper-en-kristin`) | Kristin | [Piper Kristin medium](https://brycebeattie.com/files/tts/) | Public-domain LibriVox recordings; CMUDict (BSD-2-Clause) lexicon; Piper repo MIT |
+| 绿豆 TTS (`lvdou-zh-89kb`) | 绿豆 | [lvdou-tts](https://github.com/di404/lvdou-tts) (89 KB LVD2 voice + [zhima-tts](https://github.com/di404/zhima-tts) 10 KB pinyin G2P, 24 kHz) | **Non-commercial only** (BZNSYP corpus for both voice and G2P models; engine code MIT; see `lvdou-zh-89kb/NOTICE`) |
 
 The Piper Chinese frontend (`lexicon.txt`, `tokens.txt`, `phone.fst`,
 `date.fst`, `number.fst`) comes from the MIT-licensed `rhasspy/piper-voices`
@@ -39,6 +40,14 @@ upstream credits jieba-rs, pinyin-data / phrase-pinyin-data, OpenCC, AISHELL-3,
 chibi-tts and Qwen3-TTS (see the pack's NOTICE). mili's v0.3.x zh-en-l1-1 trunk
 is bilingual: each voice's FiLM adapter synthesizes Chinese, English and
 Chinese-English code-switching offline.
+
+绿豆 TTS runs on two tiny upstream WASM modules (`lvdou/runtime/lvdou.wasm` and
+`g2p.wasm`, MIT, downloaded once and cached with the shared runtime scheme) and
+the worker adapts upstream `web/js/engine.js` (MIT); details are in
+[`../lvdou/NOTICE.md`](../lvdou/NOTICE.md). Its G2P model is its own 10 KB
+`.zg2u` network, so the app's curated pronunciation overlay does not apply to
+this pack. Like 山岚 and 小雅, its models are non-commercial and it is
+Chinese-only.
 
 The Sherpa-onnx WASM runtime and detailed attributions are documented in
 [`../sherpa/NOTICE.md`](../sherpa/NOTICE.md).
