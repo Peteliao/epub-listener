@@ -803,7 +803,7 @@
         "label": "Apache-2.0",
         "commercialUse": true,
         "url": "https://github.com/kevinzhow/mili-tts",
-        "notice": "mili-tts v0.3.1 代码、权重与林溪 / 苏晴 / 陆川音色由 Kevin Zhou 以 Apache-2.0 释出；随包许可证见 models/mili-zh-suqing/LICENSE 与 NOTICE。"
+        "notice": "mili-tts v0.3.2 代码、权重与林溪 / 苏晴 / 陆川音色由 Kevin Zhou 以 Apache-2.0 释出；随包许可证见 models/mili-zh-suqing/LICENSE 与 NOTICE。"
       },
       "baseUrl": "models/mili-zh-suqing/",
       "model": {
@@ -947,21 +947,21 @@
     ]
   },
   "miliRuntime": {
-    "version": "mili-tts-zh-en-v0.3.1-simd-1",
+    "version": "mili-tts-zh-en-v0.3.2-simd-1",
     "baseUrl": "mili/runtime/",
-    "bytes": 4650331,
+    "bytes": 4692235,
     "files": [
       {
         "name": "glue",
         "url": "mili/runtime/mili-glue.js",
-        "bytes": 23727,
-        "sha256": "bd991ea44e9e900ae4f000dd9599a307e5344367ac7f867ce79feeaa3f1a5f37"
+        "bytes": 25099,
+        "sha256": "5ee3ea3ee94b21fcb9addbc8be24574af4102cbe513ade982fa3af7c89d78068"
       },
       {
         "name": "wasm",
         "url": "mili/runtime/mili-simd.wasm",
-        "bytes": 4626604,
-        "sha256": "612e7b20b9ad53610a1c6014bef34e302521157c023c0b659241133bf08544e1"
+        "bytes": 4667136,
+        "sha256": "68dad90c804a0be887ccbd106c48b1ede9759f007fa6cf27632700c9e3b34f9e"
       }
     ]
   }

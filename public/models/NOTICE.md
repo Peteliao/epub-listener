@@ -6,7 +6,7 @@ and kept in Cache Storage on the device.
 
 | Pack | Voices | Model source | License |
 | :--- | :--- | :--- | :--- |
-| mili 轻量 (`mili-zh-suqing`) | 林溪（默认）、苏晴、陆川 | [mili-tts](https://github.com/kevinzhow/mili-tts) v0.3.1 (pure Rust ZH-EN frontend + yomi + 4.5M acoustic trunk + three 126 KiB FiLM voice adapters, 24 kHz, Q8_0/Q4_1 GGUF) | Apache-2.0 (code, weights and voices; see `mili-zh-suqing/LICENSE` and `NOTICE`) |
+| mili 轻量 (`mili-zh-suqing`) | 林溪（默认）、苏晴、陆川 | [mili-tts](https://github.com/kevinzhow/mili-tts) v0.3.2 (pure Rust ZH-EN frontend + yomi + 4.5M acoustic trunk + three 126 KiB FiLM voice adapters, 24 kHz, Q8_0/Q4_1 GGUF) | Apache-2.0 (code, weights and voices; see `mili-zh-suqing/LICENSE` and `NOTICE`) |
 | 山岚 (`matcha-icefall-zh-baker`) | 山岚 | [sherpa-onnx tts-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) (Matcha Baker + Vocos 22.05 kHz) | **Non-commercial only** (Baker dataset) |
 | Melo 中英女声 (`vits-melo-zh-en`) | Melo 女声 | [sherpa-onnx Melo conversion](https://huggingface.co/csukuangfj/vits-melo-tts-zh_en) (44.1 kHz, official int8) | MIT ([MeloTTS license](https://github.com/myshell-ai/MeloTTS/blob/main/LICENSE)) |
 | 小雅 (`piper-zh-xiaoya`) | 小雅 | [Piper xiao_ya medium](https://huggingface.co/rhasspy/piper-voices/tree/main/zh/zh_CN/xiao_ya/medium) | **Non-commercial only** (BZNSYP / DataBaker dataset); Piper repo MIT |
@@ -32,7 +32,7 @@ code. It runs on [ONNX Runtime Web](https://github.com/microsoft/onnxruntime)
 notice set. The non-commercial restriction of 山岚 and 小雅 is a product
 boundary, not an implementation detail.
 
-The mili light pack ships the upstream v0.3.1 demo build (`mili/runtime/mili-simd.wasm`
+The mili light pack ships the upstream v0.3.2 demo build (`mili/runtime/mili-simd.wasm`
 + `mili-glue.js`, and `mili-zh-suqing/{yomi,trunk,linxi.film,suqing.film,luchuan.film}.gguf`).
 Code, weights and the three voices (Linxi default, Suqing, Luchuan) are Apache-2.0;
 upstream credits jieba-rs, pinyin-data / phrase-pinyin-data, OpenCC, AISHELL-3,

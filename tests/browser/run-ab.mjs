@@ -401,7 +401,7 @@ async function smoke(cdp, {
 /**
  * mili 轻量音色 smoke：不注入 aiVoiceId，验证新安装默认就是「林溪」（mili 轻量），
  * 在音色页下载音色包、确认苏晴 / 陆川只能手动选择，开始朗读并确认实际合成前端
- * 为 mili-v2；随后用粘贴朗读验证英文段落与中英混排也由同一音色包离线合成。
+ * 为 mili-v3；随后用粘贴朗读验证英文段落与中英混排也由同一音色包离线合成。
  */
 async function miliSmoke(cdp) {
   await cdp.send('Log.enable')
@@ -498,8 +498,8 @@ async function miliSmoke(cdp) {
   try {
     await waitForExpression(
       cdp,
-      `(() => { const value = Array.from(document.querySelectorAll('.diag-row')).find(row => row.querySelector('.diag-row__label')?.textContent === '最近合成前端')?.querySelector('.diag-row__value')?.textContent; return typeof value === 'string' && value.startsWith('mili-v2') })()`,
-      '真实离线合成诊断 mili-v2',
+      `(() => { const value = Array.from(document.querySelectorAll('.diag-row')).find(row => row.querySelector('.diag-row__label')?.textContent === '最近合成前端')?.querySelector('.diag-row__value')?.textContent; return typeof value === 'string' && value.startsWith('mili-v3') })()`,
+      '真实离线合成诊断 mili-v3',
       120_000,
     )
   } catch (error) {
@@ -531,7 +531,7 @@ async function miliSmoke(cdp) {
   if (!state.highlighted) throw new Error('朗读开始后没有正文高亮')
   if (state.engine !== '离线 AI') throw new Error(`实际朗读引擎异常：${state.engine}`)
   if (state.voice !== '林溪') throw new Error(`默认音色不是林溪：${state.voice}`)
-  if (!state.frontend?.startsWith('mili-v2')) throw new Error(`前端诊断异常：${state.frontend}`)
+  if (!state.frontend?.startsWith('mili-v3')) throw new Error(`前端诊断异常：${state.frontend}`)
   await cdp.evaluate(`document.querySelector('.play-btn').click()`)
 
   // 手动切到苏晴会加载另一个 FiLM 适配器；确认仍能离线朗读，再切回默认林溪。
@@ -644,12 +644,12 @@ async function miliSmoke(cdp) {
         const count = Number.parseInt(snap.englishSynth ?? '', 10)
         return (
           typeof snap.frontend === 'string' &&
-          snap.frontend.startsWith('mili-v2') &&
+          snap.frontend.startsWith('mili-v3') &&
           Number.isFinite(count) &&
           count >= 1
         )
       })()`,
-      '英文离线合成诊断（mili-v2 + 英文合成 ≥1）',
+      '英文离线合成诊断（mili-v3 + 英文合成 ≥1）',
       120_000,
     )
   } catch (error) {

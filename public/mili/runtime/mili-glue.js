@@ -10,6 +10,12 @@ export class Mili {
         wasm.__wbg_mili_free(ptr, 0);
     }
     /**
+     * Clears both Mandarin and English runtime user pronunciation dictionaries.
+     */
+    clear_user_dicts() {
+        wasm.mili_clear_user_dicts(this.__wbg_ptr);
+    }
+    /**
      * Samples of one frame.
      * @returns {number}
      */
@@ -88,6 +94,36 @@ export class Mili {
     sample_rate() {
         const ret = wasm.mili_sample_rate(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * Replaces the English runtime user pronunciation dictionary from TSV/whitespace text.
+     * Returns the number of loaded rules or throws on invalid syntax/ARPAbet.
+     * @param {string} text
+     * @returns {number}
+     */
+    set_user_dict_en(text) {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.mili_set_user_dict_en(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
+    }
+    /**
+     * Replaces the Mandarin runtime user pronunciation dictionary from TSV/whitespace text.
+     * Returns the number of loaded rules or throws on invalid syntax/pinyin.
+     * @param {string} text
+     * @returns {number}
+     */
+    set_user_dict_zh(text) {
+        const ptr0 = passStringToWasm0(text, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.mili_set_user_dict_zh(this.__wbg_ptr, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0] >>> 0;
     }
     /**
      * Speaks one sentence returned by `read` using the hot-swapped FiLM `adapter`.
