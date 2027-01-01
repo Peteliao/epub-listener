@@ -2122,6 +2122,35 @@ export class ReaderController {
       this.englishPackReady() &&
       !chineseOnlyAi
 
+    // mili-tts v0.3.x reads ZH, EN and ZH-EN code-switching in one pass, so
+    // keep a sentence together instead of splitting it into 70 ms-separated
+    // language chunks (which would also stamp sentence-final contours on every
+    // embedded English word). Pure-English sentences keep the English slot so
+    // englishRate/englishVolume still apply; mixed/Chinese ones use the
+    // Chinese slot. When English offline is disabled (or this is the
+    // Chinese-only pronunciation route) the normal split-based routing runs.
+    const miliNativeMixed =
+      useAi &&
+      englishAi &&
+      segments.length > 0 &&
+      this.ai.getVoice(this.settings.aiVoiceId)?.engine === 'mili'
+    if (miliNativeMixed) {
+      const joined = segments.map((segment) => segment.text).join('')
+      const lang: 'zh' | 'en' = segments.some((segment) => segment.lang === 'zh')
+        ? 'zh'
+        : 'en'
+      const mixedText = lang === 'en' ? normalizeEnglishSpeech(joined) : joined
+      if (!mixedText) return []
+      return [
+        {
+          text: ensureSpeechEnd(mixedText, true, lang),
+          lang,
+          engine: 'ai',
+          nextChunks: [],
+        },
+      ]
+    }
+
     const plan: SpeechChunk[] = []
 
     for (const segment of segments) {
@@ -2196,7 +2225,11 @@ export class ReaderController {
     startIndex: number,
   ): Promise<void> {
     const remaining = plan.slice(startIndex)
-    const sharedModel = this.ai.getVoice(this.settings.aiVoiceId)?.engine === 'hojo'
+    const activeEngine = this.ai.getVoice(this.settings.aiVoiceId)?.engine
+    // Hojo and mili share one loaded model between their Chinese and English
+    // slots, so an upcoming language switch should initialize that slot before
+    // playback starts instead of stalling at the boundary.
+    const sharedModel = activeEngine === 'hojo' || activeEngine === 'mili'
     const needsChinese = remaining.some(
       (chunk) =>
         (chunk.engine === 'ai' && chunk.lang === 'zh') ||

@@ -23,7 +23,13 @@ const manifest = JSON.parse(
     license: { label: string; commercialUse: boolean }
     totalBytes: number
     model: { type: string; config: Record<string, string | number>; warmupText?: string }
-    voices: Array<{ id: string; label: string; speakerId: number; sampleRate: number }>
+    voices: Array<{
+      id: string
+      label: string
+      speakerId: number
+      sampleRate: number
+      lang?: string
+    }>
     files: Array<{ name: string; url: string; bytes: number; sha256: string }>
   }>
 }
@@ -46,7 +52,7 @@ describe('mili 轻量音色包（苏晴）', () => {
     expect(DEFAULT_SETTINGS.aiVoiceId).toBe('mili-suqing')
     expect(pack).toMatchObject({
       engine: 'mili',
-      lang: 'zh',
+      lang: 'bi',
       name: '苏晴 · 轻量',
       license: { label: 'Apache-2.0', commercialUse: true },
       model: {
@@ -55,8 +61,28 @@ describe('mili 轻量音色包（苏晴）', () => {
       },
     })
     expect(pack.voices).toEqual([
-      expect.objectContaining({ id: 'mili-suqing', label: '苏晴', speakerId: 0, sampleRate: 24000 }),
+      expect.objectContaining({
+        id: 'mili-suqing',
+        lang: 'zh',
+        label: '苏晴',
+        speakerId: 0,
+        sampleRate: 24000,
+      }),
+      expect.objectContaining({
+        id: 'mili-suqing-en',
+        lang: 'en',
+        label: '苏晴',
+        speakerId: 0,
+        sampleRate: 24000,
+      }),
     ])
+  })
+
+  it('offers English through the same Suqing pack without extra downloads', () => {
+    const english = pack.voices.find((voice) => voice.id === 'mili-suqing-en')!
+    expect(english.lang).toBe('en')
+    expect(english.label).toBe(pack.voices.find((voice) => voice.id === 'mili-suqing')!.label)
+    expect(DEFAULT_SETTINGS.englishAi).toBe(true)
   })
 
   it('ships only Suqing plus the shared yomi model and keeps the pack small', () => {

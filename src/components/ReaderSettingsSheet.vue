@@ -323,9 +323,13 @@ const englishAiNote = computed(() => {
     return '仅在「全部离线 AI」方式下生效；当前英文走系统语音。'
   }
   if (!props.settings.englishAi) return '已关闭：英文段落改用系统英文语音。'
-  return englishPackReady.value
-    ? `已生效：英文由「${englishVoiceLabel.value}」本机合成，锁屏可续读。`
-    : '英文音色包未就绪，暂由系统英文语音朗读。'
+  if (englishPackReady.value) {
+    return `已生效：英文由「${englishVoiceLabel.value}」本机合成，锁屏可续读。`
+  }
+  if (selectedPack.value?.lang === 'bi' && selectedPack.value.phase !== 'ready') {
+    return '下载当前双语音色包后，中文、英文与中英混排都由同一音色本机合成；未就绪前仍用系统英文语音。'
+  }
+  return '英文音色包未就绪，暂由系统英文语音朗读。'
 })
 
 const bookLexiconNote = computed(() => {
@@ -1328,7 +1332,7 @@ function removeEnglishPack(): void {
           v-if="englishPack && selectedPack?.lang === 'bi'"
           class="setting__note"
         >
-          当前中文音色自带英文声线；Kristin 可在切回山岚等中文音色时使用。
+          当前音色包自带英文声线，中英混读与英文段落都可用同一音色离线合成；Kristin 可在切回山岚等中文音色时使用。
         </p>
       </section>
 

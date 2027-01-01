@@ -758,7 +758,11 @@ async function downloadAiModel(
     if (pack?.phase === 'ready' && voice) {
       current.prepareAiEngine()
       settingsStore.patch({ aiVoiceId: voice.id, engine: 'sherpa' })
-      showToast(`「${pack.name}」已准备好，已选用「${voice.label}」。`)
+      showToast(
+        pack.lang === 'bi'
+          ? `「${pack.name}」已准备好，中文、英文与中英混排都将由「${voice.label}」离线合成。`
+          : `「${pack.name}」已准备好，已选用「${voice.label}」。`,
+      )
       return
     }
     showToast(`${packName}音色包已准备好。`)

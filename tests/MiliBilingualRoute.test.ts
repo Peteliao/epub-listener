@@ -1,0 +1,166 @@
+import { describe, expect, it, vi } from 'vitest'
+import { ReaderController } from '../src/core/player/ReaderController'
+import { splitLanguageSegments } from '../src/core/text/LanguageSegments'
+import { DEFAULT_SETTINGS, type ReaderSettings } from '../src/types'
+
+const PACK = 'mili-zh-suqing'
+const zhVoice = {
+  id: 'mili-suqing',
+  lang: 'zh',
+  label: '苏晴',
+  packId: PACK,
+  packName: '苏晴 · 轻量',
+  engine: 'mili',
+  modelType: 'mili',
+}
+const enVoice = {
+  id: 'mili-suqing-en',
+  lang: 'en',
+  label: '苏晴',
+  packId: PACK,
+  packName: '苏晴 · 轻量',
+  engine: 'mili',
+  modelType: 'mili',
+}
+
+function fixture(settings: Partial<ReaderSettings> = {}) {
+  const reader = Object.assign(Object.create(ReaderController.prototype), {
+    settings: {
+      ...DEFAULT_SETTINGS,
+      engine: 'sherpa',
+      aiVoiceId: 'mili-suqing',
+      aiEnglishVoiceId: 'kristin',
+      englishAi: true,
+      ...settings,
+    },
+    options: { onToast: vi.fn() },
+    destroyed: false,
+    initialized: true,
+    isPlaying: false,
+    aiFallback: false,
+    englishAiFallback: false,
+    aiRuntimeGeneration: 0,
+    englishAiGeneration: 0,
+    englishAiInitPromise: null,
+    playbackGeneration: 0,
+    units: [],
+    sentenceIndex: 0,
+    speech: { supported: true },
+    aiLoadedEnglishPackId: null,
+    aiLoadedEnglishVoiceId: null,
+    aiStatus: {
+      supported: true,
+      phase: 'ready',
+      packs: [
+        {
+          id: PACK,
+          phase: 'ready',
+          lang: 'bi',
+          voices: [zhVoice, enVoice],
+        },
+      ],
+      englishPack: null,
+    },
+    ai: {
+      getVoice: vi.fn((id: string) => (id === 'mili-suqing' ? zhVoice : null)),
+      getEnglishVoice: vi.fn(() => enVoice),
+      loadPack: vi.fn(async (id: string) => ({
+        voiceId: id,
+        packId: PACK,
+        engine: 'mili',
+        model: { config: {} },
+      })),
+    },
+    aiSpeech: {
+      initialized: false,
+      englishInitialized: false,
+      init: vi.fn(async () => undefined),
+      initEnglish: vi.fn(async () => undefined),
+      unlock: vi.fn(),
+      preload: vi.fn(),
+    },
+  })
+  return reader
+}
+
+function chunksFor(
+  reader: ReturnType<typeof fixture>,
+  text: string,
+  useAi = true,
+  chineseOnlyAi = false,
+) {
+  return reader.buildSpeechPlan(splitLanguageSegments(text), useAi, chineseOnlyAi)
+}
+
+describe('苏晴（mili）中英混读路由', () => {
+  it('keeps a Chinese-English sentence in one AI chunk for native mixed reading', () => {
+    const reader = fixture()
+    const plan = chunksFor(reader, '这个 audio pipeline 的 latency 非常低。')
+    expect(plan).toHaveLength(1)
+    expect(plan[0]).toMatchObject({ lang: 'zh', engine: 'ai' })
+    expect(plan[0]!.text).toContain('audio pipeline')
+    expect(plan[0]!.text).toContain('latency')
+    expect(plan[0]!.text.endsWith('。')).toBe(true)
+  })
+
+  it('routes pure English to the mili English slot with English rate/volume', () => {
+    const reader = fixture({ englishVolume: 0.7, englishRate: 0.8, rate: 1.2 })
+    const plan = chunksFor(reader, 'It took 3.5 hours.')
+    expect(plan).toHaveLength(1)
+    expect(plan[0]).toMatchObject({ lang: 'en', engine: 'ai' })
+    expect(plan[0]!.text).not.toContain('3.5')
+    const request = reader.aiRequest(plan[0]!)
+    expect(request).toMatchObject({ lang: 'en', volume: 0.7 })
+    expect(request.rate).toBeCloseTo(1.2 * 0.8, 5)
+  })
+
+  it('falls back to split routing when offline English is disabled', () => {
+    const reader = fixture({ englishAi: false })
+    const plan = chunksFor(reader, '这个 audio pipeline 很好用。')
+    expect(plan.map((chunk: { lang: string }) => chunk.lang)).toEqual(['zh', 'en', 'zh'])
+    expect(plan.map((chunk: { engine: string }) => chunk.engine)).toEqual(['ai', 'system', 'ai'])
+  })
+
+  it('keeps English on the system voice for the Chinese-only pronunciation route', () => {
+    const reader = fixture()
+    const plan = chunksFor(reader, '这个 audio pipeline 很好用。', true, true)
+    expect(plan.map((chunk: { lang: string }) => chunk.lang)).toEqual(['zh', 'en', 'zh'])
+    expect(plan.map((chunk: { engine: string }) => chunk.engine)).toEqual(['ai', 'system', 'ai'])
+  })
+
+  it('initializes the English slot before an upcoming English chunk', async () => {
+    const reader = fixture()
+    reader.isPlaying = true
+    const order: string[] = []
+    reader.ensureAiReady = vi.fn(async () => {
+      order.push('zh')
+    })
+    reader.ensureEnglishAiReady = vi.fn(async () => {
+      order.push('en')
+    })
+    reader.runSpeechPlan = vi.fn(() => {
+      order.push('play')
+    })
+    await reader.speakWithAi(
+      [
+        {
+          engine: 'ai',
+          lang: 'zh',
+          text: '你好。',
+          nextChunks: [{ lang: 'en', text: 'Hello.' }],
+        },
+      ],
+      0,
+      0,
+    )
+    expect(order).toEqual(['zh', 'en', 'play'])
+  })
+
+  it('loads the mili English voice from the same bilingual pack', async () => {
+    const reader = fixture()
+    await reader.ensureEnglishAiReady()
+    expect(reader.ai.loadPack).toHaveBeenCalledWith('mili-suqing-en')
+    expect(reader.aiSpeech.initEnglish).toHaveBeenCalledTimes(1)
+    expect(reader.aiLoadedEnglishVoiceId).toBe('mili-suqing-en')
+  })
+})

@@ -400,7 +400,8 @@ async function smoke(cdp, {
 
 /**
  * mili 轻量音色 smoke：不注入 aiVoiceId，验证新安装默认就是「苏晴 · 轻量」，
- * 在音色页下载音色包、开始朗读，并确认实际合成前端为 mili-v2。
+ * 在音色页下载音色包、开始朗读，并确认实际合成前端为 mili-v2；随后用粘贴朗读
+ * 验证英文段落与中英混排也由同一苏晴音色包离线合成（不回落系统英文语音）。
  */
 async function miliSmoke(cdp) {
   await cdp.send('Log.enable')
@@ -513,7 +514,118 @@ async function miliSmoke(cdp) {
   if (state.voice !== '苏晴') throw new Error(`默认音色不是苏晴：${state.voice}`)
   if (!state.frontend?.startsWith('mili-v2')) throw new Error(`前端诊断异常：${state.frontend}`)
   await cdp.evaluate(`document.querySelector('.play-btn').click()`)
-  console.log('mili 轻量音色：默认选择、下载、朗读、高亮全部通过')
+
+  // 中英混读 + 英文离线路由：同一苏晴音色包直接合成英文段落与中英混排，
+  // 不依赖 Kristin 或系统英文语音。用粘贴朗读塞入一段英中混合文本验证。
+  await cdp.send('Page.navigate', { url: `${ORIGIN}/?lab=1` })
+  await waitForExpression(
+    cdp,
+    `Boolean(Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === '粘贴朗读'))`,
+    '书架页粘贴朗读',
+    60_000,
+  )
+  await cdp.evaluate(
+    `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === '粘贴朗读').click()`,
+  )
+  await waitForExpression(
+    cdp,
+    `Boolean(document.querySelector('#paste-listen-text'))`,
+    '粘贴朗读输入框',
+    30_000,
+  )
+  await cdp.evaluate(`(() => {
+    const area = document.querySelector('#paste-listen-text')
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+    setter.call(area, 'Offline English playback should use the same voice pack without any extra download. The quick brown fox jumps over the lazy dog and keeps running through the quiet valley. 这个 audio pipeline 的 latency 非常低。')
+    area.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await cdp.evaluate(`document.querySelector('.paste-sheet__btn--primary').click()`)
+  await waitForExpression(
+    cdp,
+    `Boolean(document.querySelector('.play-btn:not([disabled])')) || document.querySelector('.play-btn')?.getAttribute('aria-label') === '暂停朗读'`,
+    '粘贴朗读阅读器',
+    120_000,
+  )
+  await waitForExpression(
+    cdp,
+    `Boolean(document.querySelector('[aria-label="阅读设置"]'))`,
+    '粘贴朗读阅读设置入口',
+    60_000,
+  )
+  await cdp.evaluate(`document.querySelector('[aria-label="阅读设置"]')?.click()`)
+  await waitForExpression(
+    cdp,
+    `Boolean(Array.from(document.querySelectorAll('.tabs .tab')).find(b => b.textContent.includes('高级')))`,
+    '粘贴朗读设置面板',
+    30_000,
+  )
+  await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.tabs .tab')).find(b => b.textContent.includes('高级')).click()`,
+  )
+  await waitForExpression(
+    cdp,
+    `Boolean(Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === '展开'))`,
+    '粘贴朗读诊断展开',
+    30_000,
+  )
+  await cdp.evaluate(
+    `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === '展开').click()`,
+  )
+  const diagSnapshot = `(() => {
+    const rows = Array.from(document.querySelectorAll('.diag-row')).map(row => [
+      row.querySelector('.diag-row__label')?.textContent ?? null,
+      row.querySelector('.diag-row__value')?.textContent ?? null,
+    ])
+    const value = (label) => rows.find(([name]) => name === label)?.[1] ?? null
+    return {
+      play: document.querySelector('.play-btn')?.getAttribute('aria-label') ?? null,
+      engine: value('引擎'),
+      voice: value('音色'),
+      frontend: value('最近合成前端'),
+      englishVoice: value('英文音色'),
+      englishSynth: value('英文合成'),
+    }
+  })()`
+  const notPlaying = await cdp.evaluate(diagSnapshot)
+  if (notPlaying.play !== '暂停朗读') {
+    await cdp.evaluate(`document.querySelector('.play-btn')?.click()`)
+  }
+  try {
+    await waitForExpression(
+      cdp,
+      `(() => {
+        const snap = ${diagSnapshot}
+        const count = Number.parseInt(snap.englishSynth ?? '', 10)
+        return (
+          typeof snap.frontend === 'string' &&
+          snap.frontend.startsWith('mili-v2') &&
+          Number.isFinite(count) &&
+          count >= 1
+        )
+      })()`,
+      '英文离线合成诊断（mili-v2 + 英文合成 ≥1）',
+      120_000,
+    )
+  } catch (error) {
+    const diagnostic = await cdp.evaluate(diagSnapshot)
+    const pageErrors = cdp.events
+      .filter((event) => event.method === 'Runtime.exceptionThrown')
+      .map((event) => event.params?.exceptionDetails?.exception?.description ?? 'unknown')
+    throw new Error(`${error.message}\n${JSON.stringify({ diagnostic, pageErrors }, null, 2)}`)
+  }
+  const bilingual = await cdp.evaluate(diagSnapshot)
+  console.log(JSON.stringify({ miliBilingual: bilingual }, null, 2))
+  if (bilingual.engine !== '离线 AI') {
+    throw new Error(`英文段落没有走离线 AI 音色：${bilingual.engine}`)
+  }
+  if (bilingual.voice !== '苏晴') throw new Error(`英文段落音色异常：${bilingual.voice}`)
+  if (!bilingual.englishVoice?.startsWith('24.00 kHz')) {
+    throw new Error(`英文声线采样率异常：${bilingual.englishVoice}`)
+  }
+  if (bilingual.play === '暂停朗读') {
+    await cdp.evaluate(`document.querySelector('.play-btn')?.click()`)
+  }
+  console.log('mili 轻量音色：默认选择、下载、朗读、高亮与中英混读全部通过')
 }
 
 async function main() {

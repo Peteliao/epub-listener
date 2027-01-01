@@ -795,10 +795,10 @@
     {
       "id": "mili-zh-suqing",
       "engine": "mili",
-      "lang": "zh",
+      "lang": "bi",
       "name": "苏晴 · 轻量",
       "version": "2026.12.31",
-      "description": "约 12 MB 超轻量离线女声，24 kHz，r2 重训音色，初始化约 1 秒，合成约 20 倍实时",
+      "description": "约 12 MB 超轻量中英双语女声，24 kHz，r2 重训音色，中英混读自然；初始化约 1 秒，合成约 20 倍实时",
       "license": {
         "label": "Apache-2.0",
         "commercialUse": true,
@@ -818,10 +818,19 @@
       "voices": [
         {
           "id": "mili-suqing",
+          "lang": "zh",
           "speakerId": 0,
           "sampleRate": 24000,
           "label": "苏晴",
-          "description": "轻量女声，约 12 MB 音色包，启动快、极省内存，适合默认随身听书"
+          "description": "轻量女声，约 12 MB 音色包，启动快、极省内存，中英混读自然，适合默认随身听书"
+        },
+        {
+          "id": "mili-suqing-en",
+          "lang": "en",
+          "speakerId": 0,
+          "sampleRate": 24000,
+          "label": "苏晴",
+          "description": "苏晴的英文声线，与中文共用同一音色，中英混读自然衔接"
         }
       ],
       "totalBytes": 7165728,

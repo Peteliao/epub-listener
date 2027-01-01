@@ -6,7 +6,7 @@ and kept in Cache Storage on the device.
 
 | Pack | Voices | Model source | License |
 | :--- | :--- | :--- | :--- |
-| 苏晴 · 轻量 (`mili-zh-suqing`) | 苏晴 | [mili-tts](https://github.com/kevinzhow/mili-tts) v0.3.1 (pure Rust frontend + yomi + 4.5M acoustic trunk + 126 KiB FiLM voice adapter, 24 kHz, Q8_0/Q4_1 GGUF) | Apache-2.0 (code, weights and voices; see `mili-zh-suqing/LICENSE` and `NOTICE`) |
+| 苏晴 · 轻量 (`mili-zh-suqing`) | 苏晴 | [mili-tts](https://github.com/kevinzhow/mili-tts) v0.3.1 (pure Rust ZH-EN frontend + yomi + 4.5M acoustic trunk + 126 KiB FiLM voice adapter, 24 kHz, Q8_0/Q4_1 GGUF) | Apache-2.0 (code, weights and voices; see `mili-zh-suqing/LICENSE` and `NOTICE`) |
 | 山岚 (`matcha-icefall-zh-baker`) | 山岚 | [sherpa-onnx tts-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models) (Matcha Baker + Vocos 22.05 kHz) | **Non-commercial only** (Baker dataset) |
 | Melo 中英女声 (`vits-melo-zh-en`) | Melo 女声 | [sherpa-onnx Melo conversion](https://huggingface.co/csukuangfj/vits-melo-tts-zh_en) (44.1 kHz, official int8) | MIT ([MeloTTS license](https://github.com/myshell-ai/MeloTTS/blob/main/LICENSE)) |
 | 小雅 (`piper-zh-xiaoya`) | 小雅 | [Piper xiao_ya medium](https://huggingface.co/rhasspy/piper-voices/tree/main/zh/zh_CN/xiao_ya/medium) | **Non-commercial only** (BZNSYP / DataBaker dataset); Piper repo MIT |
@@ -36,8 +36,8 @@ The mili light voice ships the upstream v0.3.1 demo build (`mili/runtime/mili-si
 + `mili-glue.js`, and `mili-zh-suqing/{yomi,trunk,suqing.film}.gguf`). Code, weights and the
 Suqing voice are Apache-2.0; upstream credits jieba-rs, pinyin-data /
 phrase-pinyin-data, OpenCC, AISHELL-3, chibi-tts and Qwen3-TTS (see the pack's
-NOTICE). mili is Mandarin-only: while it is the selected Chinese voice, English
-offline voices are not available and English falls back to the system voice.
+NOTICE). mili's v0.3.x zh-en-l1-1 trunk is bilingual: the same Suqing voice
+adapter synthesizes Chinese, English and Chinese-English code-switching offline.
 
 The Sherpa-onnx WASM runtime and detailed attributions are documented in
 [`../sherpa/NOTICE.md`](../sherpa/NOTICE.md).

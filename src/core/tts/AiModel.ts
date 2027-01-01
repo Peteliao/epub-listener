@@ -473,9 +473,12 @@ function isManifestPack(value: unknown): value is ManifestPack {
     return fileBytes === pack.totalBytes
   }
   if (engine === 'mili') {
-    // mili packs are Mandarin-only files packs (runtime is shared, Hojo-style,
-    // under manifest.miliRuntime). The voice list may still grow over time.
-    if (pack.lang !== undefined && pack.lang !== 'zh') return false
+    // mili packs share one runtime under manifest.miliRuntime (Hojo-style) and
+    // ship the fixed zh-en-l1-1 trunk + per-voice FiLM adapters. v0.3.x is
+    // bilingual: pack.lang 'bi' carries both Chinese and English voices.
+    if (pack.lang !== undefined && pack.lang !== 'zh' && pack.lang !== 'bi') {
+      return false
+    }
     if (pack.model.type !== 'mili') return false
     if (
       !Array.isArray(files) ||
@@ -484,6 +487,13 @@ function isManifestPack(value: unknown): value is ManifestPack {
       new Set(files.map((file) => file.name)).size !== files.length
     ) {
       return false
+    }
+    if (pack.lang === 'bi') {
+      if (!voices.every((voice) => voice.lang === 'zh' || voice.lang === 'en')) {
+        return false
+      }
+      if (!voices.some((voice) => voice.lang === 'zh')) return false
+      if (!voices.some((voice) => voice.lang === 'en')) return false
     }
     const fileBytes = files.reduce((total, file) => total + file.bytes, 0)
     return fileBytes === pack.totalBytes

@@ -218,7 +218,7 @@ function changeVariant(event: Event): void {
       <p v-if="!selected" class="pack-option-note">
         选用本包的中文音色后，英文声线才会随之生效。
       </p>
-      <p class="pack-option-note">
+      <p v-if="pack.variants.length > 1" class="pack-option-note">
         切换规格后需重新下载，已缓存的共用文件会复用。
       </p>
     </div>
