@@ -716,7 +716,7 @@ function patchSettings(partial: Partial<ReaderSettings>): void {
       )
       return
     }
-    controller.value?.prepareAiEngine()
+    controller.value?.prepareAiEngine('settings-click')
   }
   settingsStore.patch(partial)
 }
@@ -745,7 +745,7 @@ async function downloadAiModel(
     const englishPack =
       nextStatus.englishPack?.id === packId ? nextStatus.englishPack : null
     if (englishPack?.phase === 'ready') {
-      current.prepareAiEngine()
+      current.prepareAiEngine('model-downloaded-en')
       settingsStore.patch({ englishAi: true })
       showToast(`「${englishPack.name}」已准备好，英文段落将使用离线音色。`)
       return
@@ -756,7 +756,7 @@ async function downloadAiModel(
       pack?.voices.find((item) => item.lang === 'zh') ??
       pack?.voices[0]
     if (pack?.phase === 'ready' && voice) {
-      current.prepareAiEngine()
+      current.prepareAiEngine('model-downloaded-zh')
       settingsStore.patch({ aiVoiceId: voice.id, engine: 'sherpa' })
       showToast(
         pack.lang === 'bi'

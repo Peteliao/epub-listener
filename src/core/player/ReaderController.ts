@@ -87,6 +87,10 @@ const SLOW_RTF_STREAK = 3
 const BATCH_MAX_UNITS = 4
 const BATCH_MAX_DURATION_SEC = 40
 const BATCH_PREFETCH_UNITS = 8
+/** Start rounding up the next batch only after this batch really advances. */
+const BATCH_PREFETCH_START_SEC = 0.3
+/** Hidden pages stop lookahead synthesis once this much audio is buffered. */
+const HIDDEN_PREFETCH_WATERMARK_SEC = 40
 /** Async cooldown before acting on an element-paused interrupt. */
 const INTERRUPT_RESUME_DELAYS_MS = [150, 400]
 /** Foreground check: a playing clip must advance within this window. */
@@ -260,6 +264,11 @@ export class ReaderController {
   private prewarmTimer: number | null = null
   private prewarmStarted = false
   private batch: ActiveBatch | null = null
+  private deferredPrefetch: {
+    from: number
+    lang: 'zh' | 'en'
+    generation: number
+  } | null = null
   private leadStartPending = false
   private transientUnits: SpeechUnit[] = []
   private leadStartAt: number | null = null
@@ -342,7 +351,7 @@ export class ReaderController {
     })
     this.mediaSession.bind({
       play: () => this.play(),
-      pause: () => this.pause(),
+      pause: (source) => this.pause(source ?? 'media-session'),
       next: () => this.nextSentence(),
       previous: () => this.previousSentence(),
     })
@@ -806,12 +815,12 @@ export class ReaderController {
     if (engineChanged) {
       this.aiFallback = false
       if (next.engine === 'system') {
-        this.aiSpeech.cancel()
+        this.aiSpeech.cancel('engine-system')
         this.releaseAiRuntime()
         this.activeEngine = this.isPlaying ? 'system' : null
         if (this.activeEngine) this.lastActiveEngine = this.activeEngine
       } else {
-        this.aiSpeech.unlock()
+        this.aiSpeech.unlock('settings-engine')
         if (!this.isPlaying) this.speech.cancel()
       }
       if (this.isPlaying) this.speakCurrent()
@@ -882,8 +891,8 @@ export class ReaderController {
     }
   }
 
-  prepareAiEngine(): void {
-    if (!this.destroyed) this.aiSpeech.unlock()
+  prepareAiEngine(source = 'prepare-ai-engine'): void {
+    if (!this.destroyed) this.aiSpeech.unlock(source)
   }
 
   async downloadAiModel(packId: string): Promise<void> {
@@ -975,7 +984,7 @@ export class ReaderController {
     this.speech.unlock()
     // Chinese offline audio also needs the media/AudioContext unlocked inside
     // this gesture, even though `wantsAi` is false for the system engine.
-    if (chineseOffline && !wantsAi) this.aiSpeech.unlock()
+    if (chineseOffline && !wantsAi) this.aiSpeech.unlock('play-chinese-offline')
     if (wantsAi) {
       if (!this.aiStatus.supported) {
         if (!this.speech.supported) {
@@ -993,7 +1002,7 @@ export class ReaderController {
         this.options.onToast('离线音色包尚未就绪，本次使用系统语音。')
       } else {
         this.aiFallback = false
-        this.aiSpeech.unlock()
+        this.aiSpeech.unlock('play')
       }
     } else {
       this.aiFallback = false
@@ -1043,11 +1052,12 @@ export class ReaderController {
     )
   }
 
-  pause(): void {
+  pause(source = 'user'): void {
     if (this.destroyed) return
     this.isPlaying = false
     this.autoStart = false
     this.playbackGeneration += 1
+    this.deferredPrefetch = null
     this.clearSentenceGap()
     this.clearChunkGap()
     this.resetActivePlan()
@@ -1059,7 +1069,7 @@ export class ReaderController {
     this.clearHealthTimer()
     this.clearInterruptResume()
     this.speech.cancel()
-    this.aiSpeech.cancel()
+    this.aiSpeech.cancel(`pause:${source}`)
     this.lastActiveEngine = this.activeEngine ?? this.lastActiveEngine
     this.lastActiveLang = this.activeLang ?? this.lastActiveLang
     this.activeEngine = null
@@ -1223,6 +1233,7 @@ export class ReaderController {
     this.clearHealthTimer()
     this.clearInterruptResume()
     this.batch = null
+    this.deferredPrefetch = null
     this.clearTransientUnits()
     this.leadStartPending = false
     if (this.prewarmTimer !== null) {
@@ -1290,7 +1301,8 @@ export class ReaderController {
     this.clearTransientUnits()
     this.resetActivePlan()
     this.speech.cancel()
-    this.aiSpeech.cancel()
+    this.aiSpeech.cancel('chapter-load')
+    this.deferredPrefetch = null
     // Chapter parsing can take a moment; keep the iOS audio session alive so
     // the next clip is allowed to start once the text is ready. Checked by
     // mode rather than the previous chunk so a chapter ending on a different
@@ -1677,6 +1689,7 @@ export class ReaderController {
     this.clearChunkGap()
     this.resetActivePlan()
     this.batch = null
+    this.deferredPrefetch = null
     if (!this.restarting) this.interruptRestarts = 0
     this.restarting = false
     this.isLoading = true
@@ -1759,6 +1772,7 @@ export class ReaderController {
     }
 
     const generation = ++this.playbackGeneration
+    this.deferredPrefetch = null
     this.clearSentenceGap()
     this.clearChunkGap()
     this.resetActivePlan()
@@ -1806,31 +1820,100 @@ export class ReaderController {
       this.aiSpeech.pinCacheKeys(entries.map((entry) => entry.request))
       this.cancelStalePreloads(entries[0]!.request, true)
       const waitStart = Date.now()
-      const firstCached = this.aiSpeech.hasClip(entries[0]!.request)
+      const firstBuffer = this.aiSpeech.peekClip(entries[0]!.request)
+      const firstCached = firstBuffer !== null
+      const readySync = firstCached && this.aiRuntimeReadySync(lang)
       flightRecorder.record('batch:wait-start', {
         entries: entries.length,
         firstCached,
+        syncHandoff: readySync,
         hidden: isDocumentHidden(),
         ...this.sinkState(),
         silentGapRisk:
-          !firstCached && this.sinkState().sinkState === 'idle',
+          !readySync && this.sinkState().sinkState === 'idle',
       })
-      if (!firstCached) {
-        this.aiSpeech.keepAlive()
-        flightRecorder.record('batch:keepalive', {
-          reason: 'first-clip-cache-miss',
+
+      const playbackRate =
+        lang === 'zh'
+          ? this.settings.rate
+          : this.settings.rate * this.settings.englishRate
+
+      if (readySync && firstBuffer) {
+        // The next batch is fully synthesized and the voice runtime is ready:
+        // build it and swap the media src synchronously inside the previous
+        // clip's ended callback. Inserting keep-alive here used to swap src a
+        // second time ~40ms later and left WebKit stuck on HAVE_METADATA.
+        const clips: BatchClip[] = []
+        const positions: number[] = []
+        let mediaDurationSec = 0
+        for (let index = 0; index < entries.length; index += 1) {
+          const entry = entries[index]!
+          const buffer =
+            index === 0 ? firstBuffer : this.aiSpeech.peekClip(entry.request)
+          if (!buffer) break
+          const clipSec =
+            buffer.duration +
+            (entry.gapAfterMs / 1000) *
+              (Number.isFinite(playbackRate) ? playbackRate : 1)
+          if (
+            clips.length > 0 &&
+            mediaDurationSec + clipSec > BATCH_MAX_DURATION_SEC
+          ) {
+            break
+          }
+          clips.push({ buffer, gapAfterMs: entry.gapAfterMs })
+          positions.push(entry.position)
+          mediaDurationSec += clipSec
+        }
+        if (!clips.length) throw new Error('离线音色没有返回音频。')
+        flightRecorder.record('batch:ready', {
+          elapsedMs: Date.now() - waitStart,
+          hidden: isDocumentHidden(),
+          sync: true,
+          ...this.sinkState(),
+        })
+        flightRecorder.record('batch:clips', {
+          clips: clips.length,
+          mediaDurationSec: Math.round(mediaDurationSec * 10) / 10,
+          elapsedMs: Date.now() - waitStart,
+          firstCached,
+          sync: true,
           hidden: isDocumentHidden(),
           ...this.sinkState(),
         })
+        const built = this.aiSpeech.buildBatch(
+          clips,
+          lang,
+          entries[0]!.request.rate,
+        )
+        if (!current()) return
+        flightRecorder.record('batch:handoff-direct', {
+          clips: clips.length,
+          hidden: isDocumentHidden(),
+          ...this.sinkState(),
+        })
+        this.playBatch(built, positions, lang, generation)
+        return
       }
 
-      if (lang === 'zh') await this.ensureAiReady()
-      else await this.ensureEnglishAiReady()
-      if (!current()) {
-        flightRecorder.record('batch:wait-abandoned', {
-          elapsedMs: Date.now() - waitStart,
-        })
-        return
+      // Only a real wait (missing clip or uninitialized voice) needs the
+      // silent keep-alive loop to hold the iOS audio session.
+      this.aiSpeech.keepAlive()
+      flightRecorder.record('batch:keepalive', {
+        reason: firstCached ? 'voice-not-ready' : 'first-clip-cache-miss',
+        hidden: isDocumentHidden(),
+        ...this.sinkState(),
+      })
+
+      if (!this.aiRuntimeReadySync(lang)) {
+        if (lang === 'zh') await this.ensureAiReady()
+        else await this.ensureEnglishAiReady()
+        if (!current()) {
+          flightRecorder.record('batch:wait-abandoned', {
+            elapsedMs: Date.now() - waitStart,
+          })
+          return
+        }
       }
       flightRecorder.record('batch:ready', {
         elapsedMs: Date.now() - waitStart,
@@ -1840,8 +1923,6 @@ export class ReaderController {
 
       const clips: BatchClip[] = []
       const positions: number[] = []
-      const playbackRate =
-        lang === 'zh' ? this.settings.rate : this.settings.rate * this.settings.englishRate
       let mediaDurationSec = 0
       for (const entry of entries) {
         if (!current()) return
@@ -1905,6 +1986,21 @@ export class ReaderController {
     }
   }
 
+  /** True when the runtime for this language is loaded and needs no await. */
+  private aiRuntimeReadySync(lang: 'zh' | 'en'): boolean {
+    if (lang === 'zh') {
+      return (
+        this.aiSpeech.initialized &&
+        this.aiLoadedVoiceId === this.settings.aiVoiceId
+      )
+    }
+    return (
+      this.aiSpeech.englishInitialized &&
+      this.settings.englishAi &&
+      this.aiLoadedEnglishVoiceId === this.ai.getEnglishVoice()?.id
+    )
+  }
+
   private playBatch(
     built: AudioBatch & { playbackRate: number },
     positions: number[],
@@ -1918,6 +2014,14 @@ export class ReaderController {
     this.lastActiveLang = lang
     if (!this.restarting) this.interruptRestarts = 0
     this.restarting = false
+    // The next batch is prefetched only after this one really advances:
+    // starting a multi-second synthesis inside the src-swap window competes
+    // with WebKit's background decode and start-up.
+    this.deferredPrefetch = {
+      from: positions[positions.length - 1]! + 1,
+      lang,
+      generation,
+    }
 
     this.aiSpeech.playBatch(
       built.buffer,
@@ -1929,11 +2033,17 @@ export class ReaderController {
           this.isLoading = false
           this.emitState()
         },
-        onProgress: (seconds) => this.syncBatchPosition(seconds, generation),
+        onProgress: (seconds) => {
+          this.syncBatchPosition(seconds, generation)
+          if (seconds >= BATCH_PREFETCH_START_SEC) {
+            this.flushDeferredPrefetch(generation)
+          }
+        },
         onEnd: () => this.finishBatch(positions, generation),
         onError: (message) => {
           if (generation !== this.playbackGeneration) return
           this.batch = null
+          this.deferredPrefetch = null
           if (this.autoStart) {
             this.blockAutoPlay()
             return
@@ -1942,6 +2052,7 @@ export class ReaderController {
         },
         onBlocked: () => {
           if (generation !== this.playbackGeneration) return
+          this.deferredPrefetch = null
           if (this.autoStart) this.blockAutoPlay()
           else this.fallbackFromAi('离线音色启动失败')
         },
@@ -1951,8 +2062,15 @@ export class ReaderController {
       this.autoStart,
     )
 
-    this.prefetchBatchAfter(positions[positions.length - 1]! + 1, lang)
     this.emitState()
+  }
+
+  private flushDeferredPrefetch(generation: number): void {
+    const pending = this.deferredPrefetch
+    if (!pending || pending.generation !== generation) return
+    if (this.playbackGeneration !== generation || !this.isPlaying) return
+    this.deferredPrefetch = null
+    this.prefetchBatchAfter(pending.from, pending.lang)
   }
 
   private syncBatchPosition(seconds: number, generation: number): void {
@@ -1987,6 +2105,7 @@ export class ReaderController {
     const last = positions[positions.length - 1]
     const unit = last === undefined ? null : (this.units[last] ?? null)
     this.batch = null
+    this.deferredPrefetch = null
     if (unit) {
       this.sentenceIndex = unit.start
       this.sentenceEndIndex = unit.end
@@ -2007,7 +2126,29 @@ export class ReaderController {
       if (!entry || entry.chunk.lang !== lang) break
       chunks.push(this.aiRequest(entry.chunk))
     }
-    if (chunks.length) this.aiSpeech.preload(chunks)
+    if (!chunks.length) return
+    const hidden = isDocumentHidden()
+    let cachedUnits = 0
+    let cachedSeconds = 0
+    for (const chunk of chunks) {
+      const buffer = this.aiSpeech.peekClip(chunk)
+      if (!buffer) continue
+      cachedUnits += 1
+      cachedSeconds += Number.isFinite(buffer.duration) ? buffer.duration : 0
+    }
+    if (hidden && cachedSeconds >= HIDDEN_PREFETCH_WATERMARK_SEC) {
+      // Enough audio is already buffered for the locked-screen handoff; do not
+      // keep the synthesis worker saturated in the background.
+      flightRecorder.record('batch:prefetch-skip', {
+        reason: 'hidden-watermark',
+        cachedUnits,
+        cachedSeconds: Math.round(cachedSeconds * 10) / 10,
+        hidden: true,
+      })
+      return
+    }
+    const planned = hidden ? chunks.slice(0, BATCH_MAX_UNITS) : chunks
+    this.aiSpeech.preload(planned)
   }
 
   private handlePlaybackInterrupt(generation: number): void {
@@ -2065,6 +2206,7 @@ export class ReaderController {
     })
     this.restarting = true
     this.batch = null
+    this.deferredPrefetch = null
     this.speakCurrent()
   }
 
@@ -2084,7 +2226,13 @@ export class ReaderController {
       if (generation !== this.playbackGeneration) return
 
       const after = this.aiSpeech.position
-      if (after.state !== 'playing' && after.state !== 'gap') return
+      if (
+        after.state !== 'playing' &&
+        after.state !== 'starting' &&
+        after.state !== 'gap'
+      ) {
+        return
+      }
       if (this.batch) this.syncBatchPosition(after.currentTime, generation)
       if (!after.paused && after.currentTime > before.currentTime) {
         this.interruptRestarts = 0
@@ -2668,7 +2816,6 @@ export class ReaderController {
           },
         }
       }
-      this.aiSpeech.unlock()
       await this.aiSpeech.init(pack)
       if (!current()) return
       this.aiLoadedPackId = pack.packId
@@ -2728,7 +2875,6 @@ export class ReaderController {
           },
         }
       }
-      this.aiSpeech.unlock()
       await this.aiSpeech.initEnglish(pack)
       if (!current()) return
       this.aiLoadedEnglishPackId = pack.packId
@@ -2825,6 +2971,7 @@ export class ReaderController {
     this.autoStart = false
     this.isPlaying = false
     this.playbackGeneration += 1
+    this.deferredPrefetch = null
     this.clearSentenceGap()
     this.clearChunkGap()
     this.resetActivePlan()
@@ -2836,7 +2983,7 @@ export class ReaderController {
     this.clearHealthTimer()
     this.clearInterruptResume()
     this.speech.cancel()
-    this.aiSpeech.cancel()
+    this.aiSpeech.cancel('autostart-blocked')
     this.lastActiveEngine = this.activeEngine ?? this.lastActiveEngine
     this.lastActiveLang = this.activeLang ?? this.lastActiveLang
     this.activeEngine = null
@@ -3081,8 +3228,9 @@ export class ReaderController {
     this.activeEngine = null
     this.activeLang = null
     this.playbackGeneration += 1
+    this.deferredPrefetch = null
     this.speech.cancel()
-    this.aiSpeech.cancel()
+    this.aiSpeech.cancel('finish-book')
     this.disableWakeLock()
     void this.saveNow()
     if (message) this.options.onToast(message)

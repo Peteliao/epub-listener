@@ -164,8 +164,11 @@ type WorkerMessage =
 interface PendingSynth {
   key: string
   lang: AiPackLang
+  engine: AiEngine
   chars: number
   rate: number
+  /** Wall clock when the job was posted to the worker. */
+  startedAt: number
   promise: Promise<AudioBuffer>
   resolve: (buffer: AudioBuffer) => void
   reject: (error: Error) => void
@@ -242,6 +245,8 @@ const CACHE_LIMIT = 16
 const AUDIO_CACHE_BYTE_LIMIT = 16 * 1024 * 1024
 const WAV_CACHE_BYTE_LIMIT = 8 * 1024 * 1024
 const MAX_PENDING = 3
+/** Hidden pages run at most one lookahead synthesis so decoding is not starved. */
+const HIDDEN_PREFETCH_PENDING = 1
 // D1: dialogue join gap constants live in pauseBudget.ts (single source).
 const DEFAULT_DIALOGUE_GAP_MS = WORKER_GAP_MS.dialogueDefault
 const MIN_DIALOGUE_GAP_MS = WORKER_GAP_MS.dialogueMin
@@ -547,22 +552,35 @@ export class SherpaDriver {
     return this.statsFor('en')
   }
 
-  /** Must be called synchronously from a user gesture on iOS. */
-  unlock(): void {
-    this.sink.unlock()
-    if (!this.context) {
-      const Ctor =
-        window.AudioContext ??
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext
-      if (!Ctor) return
+  /**
+   * Must be called synchronously from a user gesture on iOS. `source` is
+   * diagnostic only and identifies the gesture entry point in the black box.
+   */
+  unlock(source?: string): void {
+    this.sink.unlock(source)
+    const context = this.ensureContext()
+    if (context?.state === 'suspended') {
+      void context.resume().catch(() => undefined)
+    }
+  }
+
+  /** Creates the audio context without touching the media unlock path. */
+  private ensureContext(): AudioContext | null {
+    if (this.context) return this.context
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext
+    if (!Ctor) return null
+    try {
       this.context = new Ctor()
       this.master = this.context.createGain()
       this.master.connect(this.context.destination)
+    } catch {
+      this.context = null
+      this.master = null
     }
-    if (this.context.state === 'suspended') {
-      void this.context.resume().catch(() => undefined)
-    }
+    return this.context
   }
 
   async init(pack: AiRuntimeConfig): Promise<SherpaReadyInfo> {
@@ -591,11 +609,19 @@ export class SherpaDriver {
 
   /** True when the clip for these options is already synthesized. */
   hasClip(options: SherpaSynthesisOptions): boolean {
+    return this.peekClip(options) !== null
+  }
+
+  /**
+   * Returns an already synthesized clip synchronously so a ready batch can
+   * swap the media src inside the previous clip's ended callback.
+   */
+  peekClip(options: SherpaSynthesisOptions): AudioBuffer | null {
     try {
       const request = this.synthesisRequest(options)
-      return this.slots[request.lang].cache.has(request.key)
+      return this.slots[request.lang].cache.get(request.key) ?? null
     } catch {
-      return false
+      return null
     }
   }
 
@@ -1007,9 +1033,9 @@ export class SherpaDriver {
     }
   }
 
-  cancel(): void {
+  cancel(reason = 'cancel'): void {
     this.prepareSpeech()
-    this.sink.stop()
+    this.sink.stop(reason)
     this.cancelPending()
   }
 
@@ -1105,6 +1131,9 @@ export class SherpaDriver {
 
     if (this.worker && this.workerKind !== engine) this.resetRuntime()
     if (!this.worker) this.createWorker(engine)
+    // AudioBuffer creation needs the context; media playback stays locked
+    // until an actual user gesture calls unlock().
+    this.ensureContext()
     slot.engine = engine
     // The worker runs one job at a time; idle lookahead must not delay the
     // initialization that playback is about to wait on.
@@ -1554,13 +1583,14 @@ export class SherpaDriver {
 
   private prefetchAll(plan: PrefetchPlan): void {
     if (plan.generation !== this.generation || plan !== this.prefetchPlan) return
+    const pendingLimit = isDocumentHidden() ? HIDDEN_PREFETCH_PENDING : MAX_PENDING
     for (const chunk of plan.chunks) {
       const request = this.synthesisRequest(chunk)
       const slot = this.slots[request.lang]
       if (!slot.readyInfo || !this.worker) continue
       if (slot.cache.has(request.key) || plan.watched.has(request.key)) continue
       const existing = this.findPendingByKey(request.key)
-      if (!existing && this.pending.size >= MAX_PENDING) continue
+      if (!existing && this.pending.size >= pendingLimit) continue
       plan.watched.add(request.key)
       const pending = existing ?? this.requestBuffer(request, plan.idle)
       // One watcher per key and plan: reused requests resolve once, and old
@@ -1695,8 +1725,10 @@ export class SherpaDriver {
     this.pending.set(jobId, {
       key,
       lang,
+      engine,
       chars: countSpeakableChars(text),
       rate: speed,
+      startedAt: Date.now(),
       promise,
       resolve,
       reject,
@@ -1834,9 +1866,12 @@ export class SherpaDriver {
 
     flightRecorder.record('synth:done', {
       lang: pending.lang,
+      engine: pending.engine,
       synthMs: message.synthMs,
       audioMs: Math.round(audioMs),
       hidden: isDocumentHidden(),
+      startAt: pending.startedAt,
+      elapsedMs: Math.max(0, Date.now() - pending.startedAt),
       // D2: seekable multi-part ratio (see flightRecorder.multiPartRatio()).
       parts: message.parts ?? 1,
     })

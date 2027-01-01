@@ -565,6 +565,19 @@ describe('SherpaDriver', () => {
     expect(internal.slots.zh.stats.cacheHits).toBeGreaterThan(0)
   })
 
+  it('returns a synthesized clip synchronously for ready-batch handoff', async () => {
+    const worker = await initialize('hojo')
+    const options = { text: '缓存检查', lang: 'zh' as const, rate: 1 }
+    expect(driver.peekClip(options)).toBeNull()
+    expect(driver.hasClip(options)).toBe(false)
+    const pending = driver.requestClip(options)
+    const job = worker.ofType('synth').at(-1)!
+    worker.result(job)
+    const buffer = await pending
+    expect(driver.peekClip(options)).toBe(buffer)
+    expect(driver.hasClip(options)).toBe(true)
+  })
+
   it('protects polyphonic words from lexicon longest-match stealing', async () => {
     const worker = await initialize('sherpa')
     driver.speak({ text: '可能是学会计出身的，', lang: 'zh', rate: 1 }, {})

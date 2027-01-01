@@ -7,7 +7,18 @@ import {
 } from '@/core/system/FlightRecorder'
 
 export type AudioSinkMode = 'media' | 'webaudio'
-export type AudioSinkState = 'idle' | 'keepalive' | 'playing' | 'gap'
+/**
+ * `starting` means play() has been issued but the element is not advancing
+ * yet (currentTime still 0 / below HAVE_CURRENT_DATA). Reporting it as
+ * `playing` made foreground logs claim audio was running while WebKit was
+ * still stuck on metadata.
+ */
+export type AudioSinkState =
+  | 'idle'
+  | 'keepalive'
+  | 'starting'
+  | 'playing'
+  | 'gap'
 
 export interface MediaSinkHandlers {
   onStart?: () => void
@@ -100,6 +111,8 @@ const MAX_MEDIA_RETRIES = 2
 const KEEPALIVE_FREQUENCY_HZ = 32
 const KEEPALIVE_DBFS = -74
 const KEEPALIVE_RETRY_MS = 300
+/** Background retries cannot succeed without a gesture; foreground stops too. */
+const MAX_KEEPALIVE_RETRIES = 5
 // Keep the previous clip's url alive: a delayed decoder or event may still
 // reference it, and revoking too early makes WebKit fail the load in the
 // background.
@@ -114,6 +127,43 @@ function isAbortError(error: unknown): boolean {
     error !== null &&
     (error as { name?: string }).name === 'AbortError'
   )
+}
+
+function describeBufferedRanges(element: HTMLMediaElement): string | null {
+  try {
+    const ranges = element.buffered
+    if (!ranges || ranges.length === 0) return '0'
+    const parts: string[] = []
+    for (let index = 0; index < Math.min(ranges.length, 4); index += 1) {
+      parts.push(
+        `${ranges.start(index).toFixed(2)}-${ranges.end(index).toFixed(2)}`,
+      )
+    }
+    return `${ranges.length}:${parts.join(',')}`
+  } catch {
+    return null
+  }
+}
+
+function userGestureActive(): boolean | null {
+  try {
+    const activation = (
+      navigator as Navigator & {
+        userActivation?: { isActive?: boolean; hasBeenActive?: boolean }
+      }
+    ).userActivation
+    if (!activation) return null
+    return typeof activation.isActive === 'boolean'
+      ? activation.isActive
+      : null
+  } catch {
+    return null
+  }
+}
+
+interface ReloadPlan {
+  needsLoad: boolean
+  reason: string | null
 }
 
 /**
@@ -235,10 +285,10 @@ export class MediaAudioSink {
   private state: AudioSinkState = 'idle'
   private session: PlaybackSession | null = null
   private sessionSequence = 0
-  private loopUrl: string | null = null
-  private loopRate = 0
+  /** Silent keep-alive clips cached per sample rate and reused across unlocks. */
+  private readonly keepAliveUrls = new Map<number, string>()
+  private lastEndedAt = 0
   private silenceRate = DEFAULT_SILENCE_RATE
-  private readonly staleLoopUrls: string[] = []
   private readonly gapUrls = new Map<string, string>()
   private readonly clipUrls = new Map<AudioBuffer, string>()
   private readonly liveUrls: string[] = []
@@ -255,10 +305,9 @@ export class MediaAudioSink {
     const urls = new Set<string>([
       ...this.clipUrls.values(),
       ...this.gapUrls.values(),
+      ...this.keepAliveUrls.values(),
       ...this.liveUrls,
     ])
-    if (this.loopUrl) urls.add(this.loopUrl)
-    for (const url of this.staleLoopUrls) urls.add(url)
     let blobBytes = 0
     for (const url of urls) blobBytes += this.urlBytes.get(url) ?? 0
     const live = new Set(this.liveUrls)
@@ -296,6 +345,7 @@ export class MediaAudioSink {
    * (or on the next tap).
    */
   restoreMedia(): void {
+    this.keepAliveRetries = 0
     if (this.mode === 'media') {
       this.lastError = null
       return
@@ -310,8 +360,12 @@ export class MediaAudioSink {
     })
   }
 
-  /** Must run inside a user gesture; iOS only unlocks media playback there. */
-  unlock(): void {
+  /**
+   * Must run inside a user gesture; iOS only unlocks media playback there.
+   * Hidden pages have no gesture and a failed attempt only starts a throttled
+   * background retry loop, so hidden calls are logged and ignored.
+   */
+  unlock(source = 'unknown'): void {
     const element = this.ensureElement()
     if (!element) return
     // A rejected play() may just have been missing a gesture, so a fresh tap
@@ -319,12 +373,19 @@ export class MediaAudioSink {
     const previousMode = this.mode
     this.mode = 'media'
     this.lastError = null
+    const hidden = isDocumentHidden()
     flightRecorder.record('sink:unlock', {
+      caller: source,
+      gestureActive: userGestureActive(),
       previousMode,
       state: this.state,
-      hidden: isDocumentHidden(),
+      hidden,
       paused: element.paused,
     })
+    if (hidden) return
+    // A new tap supersedes any pending keep-alive backoff and gives the fresh
+    // attempt its own retry budget.
+    this.resetKeepAliveRetry()
     if (this.state === 'idle') this.startKeepAlive()
   }
 
@@ -359,7 +420,7 @@ export class MediaAudioSink {
     this.silenceRate = buffer.sampleRate || this.silenceRate
 
     const session = this.begin('speech', url, handlers, options?.awaitStart === true)
-    this.state = 'playing'
+    this.state = 'starting'
 
     try {
       element.loop = false
@@ -413,21 +474,35 @@ export class MediaAudioSink {
    * synthesizes or the next chapter renders.
    */
   startKeepAlive(): void {
+    // A fresh request (a tap or a new wait) starts with a clean backoff.
+    this.clearKeepAliveRetry()
+    this.keepAliveRetries = 0
+    this.startKeepAliveAttempt()
+  }
+
+  private startKeepAliveAttempt(): void {
     const element = this.ensureElement()
     if (!element || this.mode !== 'media') return
     if (this.session && this.session.kind !== 'keepalive') return
     if (this.state === 'keepalive' && !element.paused) return
     this.clearKeepAliveRetry()
 
+    let url: string
     try {
-      if (!this.loopUrl || this.loopRate !== this.silenceRate) {
-        if (this.loopUrl) this.staleLoopUrls.push(this.loopUrl)
-        this.loopUrl = this.keepAliveUrl(LOOP_SILENCE_MS)
-        this.loopRate = this.silenceRate
+      const cached = this.keepAliveUrls.get(this.silenceRate)
+      if (cached) {
+        url = cached
+      } else {
+        // Reuse one blob URL per sample rate for the whole session: repeating
+        // revokeObjectURL and re-encoding inside every gesture/retry adds
+        // latency and races decoders that still reference the old URL.
+        url = this.keepAliveUrl(LOOP_SILENCE_MS)
+        this.keepAliveUrls.set(this.silenceRate, url)
         flightRecorder.record('sink:keepalive-url', {
           silenceRate: this.silenceRate,
           hidden: isDocumentHidden(),
           previousKind: this.session?.kind ?? null,
+          cached: false,
         })
       }
     } catch (error) {
@@ -442,7 +517,6 @@ export class MediaAudioSink {
       return
     }
 
-    const url = this.loopUrl
     const session = this.begin('keepalive', url, null)
     this.state = 'keepalive'
 
@@ -457,16 +531,30 @@ export class MediaAudioSink {
     }
   }
 
-  stop(): void {
+  stop(reason = 'stop'): void {
     const session = this.session
     if (session) {
       session.settled = true
       this.detachTerminalEvents(session)
     }
+    // Explicit lifecycle reasons are logged even after the session already
+    // finished, which is how chapter end is told apart from a media-session
+    // pause in the black box.
+    if (session || (reason !== 'stop' && reason !== 'cancel')) {
+      flightRecorder.record('sink:stop', {
+        reason,
+        kind: session?.kind ?? null,
+        state: this.state,
+        hidden: isDocumentHidden(),
+        started: session?.started ?? null,
+        currentTime: this.element?.currentTime ?? null,
+      })
+    }
     this.session = null
     this.state = 'idle'
     this.clearProbe()
     this.clearKeepAliveRetry()
+    this.keepAliveRetries = 0
     this.pauseElement()
   }
 
@@ -551,8 +639,7 @@ export class MediaAudioSink {
   private isRetainedOutsideClips(url: string): boolean {
     return (
       url === this.session?.url ||
-      url === this.loopUrl ||
-      this.staleLoopUrls.includes(url) ||
+      Array.from(this.keepAliveUrls.values()).includes(url) ||
       Array.from(this.gapUrls.values()).includes(url)
     )
   }
@@ -568,6 +655,7 @@ export class MediaAudioSink {
   release(): void {
     this.stop()
     this.clearKeepAliveRetry()
+    this.keepAliveRetries = 0
     const element = this.element
     this.element = null
     if (element) {
@@ -583,15 +671,11 @@ export class MediaAudioSink {
     this.clearClips()
     for (const url of this.gapUrls.values()) this.revokeUrl(url)
     this.gapUrls.clear()
-    if (this.loopUrl) {
-      this.revokeUrl(this.loopUrl)
-      this.loopUrl = null
-    }
-    for (const url of this.staleLoopUrls) this.revokeUrl(url)
-    this.staleLoopUrls.length = 0
+    for (const url of this.keepAliveUrls.values()) this.revokeUrl(url)
+    this.keepAliveUrls.clear()
     for (const url of this.liveUrls) this.revokeUrl(url)
     this.liveUrls.length = 0
-    this.loopRate = 0
+    this.lastEndedAt = 0
     this.silenceRate = DEFAULT_SILENCE_RATE
   }
 
@@ -641,7 +725,8 @@ export class MediaAudioSink {
     deferStart = false,
   ): PlaybackSession {
     const previous = this.session
-    if (kind !== 'keepalive') this.clearKeepAliveRetry()
+    this.clearKeepAliveRetry()
+    if (kind !== 'keepalive') this.keepAliveRetries = 0
     if (previous) {
       previous.settled = true
       this.detachTerminalEvents(previous)
@@ -671,12 +756,19 @@ export class MediaAudioSink {
     this.session = session
     this.rememberUrl(url)
     if (this.element) this.bindTerminalEvents(session, this.element)
+    const currentSrc = this.element?.getAttribute('src') ?? null
     flightRecorder.record('sink:switch', {
       from: previous?.kind ?? null,
       to: kind,
       mode: this.mode,
       state: this.state,
       hidden: isDocumentHidden(),
+      sameElement: Boolean(previous && this.element),
+      srcChanged: currentSrc !== url,
+      deferStart,
+      ...(this.lastEndedAt > 0
+        ? { sinceEndedMs: Math.max(0, Date.now() - this.lastEndedAt) }
+        : {}),
     })
     return session
   }
@@ -758,10 +850,16 @@ export class MediaAudioSink {
     const url = session.url
     const ended = (): void => {
       if (session.settled || this.session !== session) return
-      if (
-        element.getAttribute('src') !== url ||
-        !this.hasFinished(element, session)
-      ) {
+      const accepted =
+        element.getAttribute('src') === url && this.hasFinished(element, session)
+      flightRecorder.record('sink:ended', {
+        kind: session.kind,
+        accepted,
+        hidden: isDocumentHidden(),
+        currentTime: element.currentTime,
+        duration: Number.isFinite(element.duration) ? element.duration : null,
+      })
+      if (!accepted) {
         // A queued `ended` from the resource the element was moved off.
         this.staleEvents += 1
         return
@@ -794,6 +892,21 @@ export class MediaAudioSink {
     // pause is session-bound too: a queued pause from the previous resource
     // must not be read as the system suspending the next clip.
     const pause = (): void => this.handlePause(session, element)
+    const loadingEvent = (kind: 'waiting' | 'stalled') => (): void => {
+      if (session.settled || this.session !== session) return
+      if (element.getAttribute('src') !== url) return
+      flightRecorder.record(kind === 'waiting' ? 'sink:waiting' : 'sink:stalled', {
+        kind: session.kind,
+        hidden: isDocumentHidden(),
+        started: session.started,
+        currentTime: element.currentTime,
+        readyState: element.readyState,
+        networkState: element.networkState,
+        bufferedRanges: describeBufferedRanges(element),
+      })
+    }
+    const waiting = loadingEvent('waiting')
+    const stalled = loadingEvent('stalled')
 
     const controller =
       typeof AbortController === 'function' ? new AbortController() : null
@@ -803,6 +916,8 @@ export class MediaAudioSink {
     element.addEventListener('ended', ended, options)
     element.addEventListener('error', error, options)
     element.addEventListener('pause', pause, options)
+    element.addEventListener('waiting', waiting, options)
+    element.addEventListener('stalled', stalled, options)
     // Older Safari ignores signal-aware addEventListener; removing explicitly
     // keeps the physical guarantee. Both operations are idempotent.
     session.detachTerminal = () => {
@@ -810,6 +925,8 @@ export class MediaAudioSink {
       element.removeEventListener('ended', ended)
       element.removeEventListener('error', error)
       element.removeEventListener('pause', pause)
+      element.removeEventListener('waiting', waiting)
+      element.removeEventListener('stalled', stalled)
     }
   }
 
@@ -828,13 +945,20 @@ export class MediaAudioSink {
     // probe owns the session, and a queued pause from an earlier stop() must
     // not be read as the system suspending this clip.
     if (!session.started || !isStableMediaStart(element)) {
-      flightRecorder.record('sink:transient-pause', {
+      flightRecorder.record('sink:pause', {
         ...this.scene(session),
+        accepted: false,
+        reason: session.started ? 'unstable' : 'not-started',
         readyState: element.readyState,
         currentTime: element.currentTime,
       })
       return
     }
+    flightRecorder.record('sink:pause', {
+      ...this.scene(session),
+      accepted: true,
+      reason: element.paused ? 'element-paused' : 'unknown',
+    })
     this.reportInterrupt(session)
   }
 
@@ -845,6 +969,9 @@ export class MediaAudioSink {
     if (session.startLogged) return
     session.startLogged = true
     session.started = true
+    if (this.session === session && session.kind !== 'keepalive') {
+      this.state = session.kind === 'gap' ? 'gap' : 'playing'
+    }
     if (session.deferStart && !session.startReported) {
       session.startReported = true
       session.handlers?.onStart?.()
@@ -893,10 +1020,40 @@ export class MediaAudioSink {
     if (this.session === session) {
       this.session = null
       this.state = 'idle'
+      this.lastEndedAt = Date.now()
     }
     if (session.kind === 'speech' || session.kind === 'gap') {
       session.handlers?.onEnd?.()
     }
+  }
+
+  /**
+   * Decides whether a start retry must reload the resource instead of calling
+   * play() again. WebKit can leave an element not-paused at HAVE_METADATA
+   * (readyState 1, currentTime 0) after a background src swap; play() on that
+   * state is a no-op. A local blob URL can be reloaded cheaply as soon as the
+   * first retry proves it is stuck, while remote URLs get one more attempt.
+   */
+  private planReload(
+    session: PlaybackSession,
+    element: HTMLAudioElement,
+    attempt: number,
+  ): ReloadPlan {
+    const mismatch = element.getAttribute('src') !== session.url
+    const noSource = element.networkState === 3
+    const isBlob = session.url.startsWith('blob:')
+    const stuckAtMetadata =
+      !element.paused &&
+      element.currentTime === 0 &&
+      element.readyState <= 1 &&
+      !element.error
+    const forceReload =
+      stuckAtMetadata && (isBlob ? attempt >= 1 : attempt >= 2)
+    let reason: string | null = null
+    if (mismatch) reason = 'src-mismatch'
+    else if (noSource) reason = 'network-no-source'
+    else if (forceReload) reason = isBlob ? 'blob-stuck-metadata' : 'stuck-metadata'
+    return { needsLoad: mismatch || noSource || forceReload, reason }
   }
 
   private retryMedia(
@@ -907,18 +1064,24 @@ export class MediaAudioSink {
     if (session.mediaRetries >= MAX_MEDIA_RETRIES) return false
     session.mediaRetries += 1
     this.recoveries += 1
+    const reloadPlan = this.planReload(
+      session,
+      element,
+      Math.max(1, session.startRetries),
+    )
     flightRecorder.record('sink:media-retry', {
       ...this.scene(session),
       attempt: session.mediaRetries,
+      reloaded: reloadPlan.needsLoad,
+      reloadReason: reloadPlan.reason,
     })
     this.clearProbe()
     try {
       // Reloading a resource the element already owns resets iOS's media
       // session and turns a recoverable play() rejection into NotAllowedError.
-      // Only touch src/load when the source really changed or is unusable.
-      const needsLoad =
-        element.getAttribute('src') !== session.url || element.networkState === 3
-      if (needsLoad) {
+      // Only touch src/load when the source really changed, is unusable, or is
+      // provably stuck at metadata.
+      if (reloadPlan.needsLoad) {
         this.pauseElement()
         element.src = session.url
         element.load()
@@ -930,7 +1093,7 @@ export class MediaAudioSink {
       session.stallRetries = 0
       session.lastTime = 0
       session.lastAdvanceAt = Date.now()
-      this.state = session.kind === 'gap' ? 'gap' : 'playing'
+      this.state = session.kind === 'gap' ? 'gap' : 'starting'
       this.play(session, element)
       this.armProbe(session, element)
       return true
@@ -949,7 +1112,7 @@ export class MediaAudioSink {
     this.detachTerminalEvents(session)
     this.session = null
     this.state = 'idle'
-    this.clearKeepAliveRetry()
+    this.resetKeepAliveRetry()
     this.lastError = failure.message || '自动播放未获允许。'
     this.pauseElement()
     flightRecorder.record('sink:autostart-blocked', {
@@ -980,10 +1143,13 @@ export class MediaAudioSink {
         ...scene,
         error: failure.name,
         message: failure.message,
+        retrySuppressed: isDocumentHidden(),
       })
       this.lastError = failure.message || '保活音频未能启动。'
       this.pauseElement()
-      this.scheduleKeepAliveRetry()
+      // Background keep-alive cannot recover without a gesture: a retry loop
+      // there only burns throttled timers and repeats NotAllowedError.
+      if (!isDocumentHidden()) this.scheduleKeepAliveRetry()
       return
     }
 
@@ -1013,7 +1179,22 @@ export class MediaAudioSink {
 
   private scheduleKeepAliveRetry(): void {
     if (this.mode !== 'media') return
+    if (isDocumentHidden()) {
+      flightRecorder.record('sink:keepalive-retry-suppressed', {
+        reason: 'hidden',
+        retries: this.keepAliveRetries,
+        hidden: true,
+      })
+      return
+    }
     if (this.keepAliveRetryTimer !== null) return
+    if (this.keepAliveRetries >= MAX_KEEPALIVE_RETRIES) {
+      flightRecorder.record('sink:keepalive-retry-exhausted', {
+        retries: this.keepAliveRetries,
+        hidden: false,
+      })
+      return
+    }
     this.keepAliveRetries += 1
     const delay = Math.min(2_000, KEEPALIVE_RETRY_MS * this.keepAliveRetries)
     flightRecorder.record('sink:keepalive-retry', {
@@ -1024,9 +1205,10 @@ export class MediaAudioSink {
     this.keepAliveRetryTimer = window.setTimeout(() => {
       this.keepAliveRetryTimer = null
       if (this.mode !== 'media') return
+      if (isDocumentHidden()) return
       if (this.session && this.session.kind !== 'keepalive') return
       if (this.state !== 'idle' && this.state !== 'keepalive') return
-      this.startKeepAlive()
+      this.startKeepAliveAttempt()
     }, delay)
   }
 
@@ -1034,6 +1216,12 @@ export class MediaAudioSink {
     if (this.keepAliveRetryTimer === null) return
     window.clearTimeout(this.keepAliveRetryTimer)
     this.keepAliveRetryTimer = null
+  }
+
+  /** Drops a pending keep-alive backoff and restores a fresh retry budget. */
+  private resetKeepAliveRetry(): void {
+    this.clearKeepAliveRetry()
+    this.keepAliveRetries = 0
   }
 
   private reportInterrupt(session: PlaybackSession): void {
@@ -1065,6 +1253,12 @@ export class MediaAudioSink {
     }
     this.clearProbe()
     if (session.kind === 'keepalive') {
+      // A hidden page cannot restart keep-alive without a gesture; leave a
+      // clean idle state for the next tap instead of scheduling blind retries.
+      if (isDocumentHidden()) {
+        this.stop('keepalive-interrupted-hidden')
+        return
+      }
       this.scheduleKeepAliveRetry()
       return
     }
@@ -1136,11 +1330,11 @@ export class MediaAudioSink {
 
   /**
    * iOS occasionally drops the play() issued right after a tap-resume: the
-   * clip never starts and no event fires. A pause + reload + play cycle
-   * revives it — the same thing a second tap on play does — so retry once
-   * before handing the clip to the WebAudio fallback. The same probe keeps
-   * watching afterwards, because a clip that started can still freeze midway
-   * when the screen locks.
+   * clip never starts and no event fires. A retry revives it — normally just
+   * another play(), but an element stuck at HAVE_METADATA is reloaded once so
+   * WebKit's decoder starts over — before handing the clip to WebAudio. The
+   * same probe keeps watching afterwards, because a clip that started can
+   * still freeze midway when the screen locks.
    */
   private armProbe(session: PlaybackSession, element: HTMLAudioElement): void {
     this.clearProbe()
@@ -1186,25 +1380,37 @@ export class MediaAudioSink {
         }
         session.startRetries += 1
         this.recoveries += 1
-        flightRecorder.record('sink:start-retry', {
-          kind: session.kind,
-          attempt: session.startRetries,
-          waitedMs: now - session.requestedAt,
-          hidden: isDocumentHidden(),
-          paused: element.paused,
-          currentTime: time,
-          readyState: element.readyState,
-          mediaCode: element.error?.code ?? null,
-        })
+        const reloadPlan = this.planReload(
+          session,
+          element,
+          session.startRetries,
+        )
+        const isBlob = session.url.startsWith('blob:')
+        const networkState = element.networkState
+        const bufferedRanges = describeBufferedRanges(element)
+        let reloaded = false
         try {
-          // Same rule as retryMedia(): do not reload an already loaded src.
-          const needsLoad =
-            element.getAttribute('src') !== session.url || element.networkState === 3
-          if (needsLoad) {
+          if (reloadPlan.needsLoad) {
             this.pauseElement()
             element.src = session.url
             element.load()
+            reloaded = true
           }
+          flightRecorder.record('sink:start-retry', {
+            kind: session.kind,
+            attempt: session.startRetries,
+            waitedMs: now - session.requestedAt,
+            hidden: isDocumentHidden(),
+            paused: element.paused,
+            currentTime: time,
+            readyState: element.readyState,
+            networkState,
+            isBlob,
+            mediaCode: element.error?.code ?? null,
+            bufferedRanges,
+            reloaded,
+            reloadReason: reloadPlan.reason,
+          })
           this.play(session, element)
         } catch (error) {
           this.fail(session, error)
@@ -1308,8 +1514,7 @@ export class MediaAudioSink {
   private isReferenced(url: string): boolean {
     return (
       url === this.session?.url ||
-      url === this.loopUrl ||
-      this.staleLoopUrls.includes(url) ||
+      Array.from(this.keepAliveUrls.values()).includes(url) ||
       Array.from(this.clipUrls.values()).includes(url) ||
       Array.from(this.gapUrls.values()).includes(url)
     )

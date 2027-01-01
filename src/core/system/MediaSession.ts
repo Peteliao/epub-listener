@@ -1,6 +1,6 @@
 export interface MediaSessionActions {
-  play: () => void
-  pause: () => void
+  play: (source?: string) => void
+  pause: (source?: string) => void
   next: () => void
   previous: () => void
 }
@@ -35,13 +35,13 @@ export class MediaSessionController {
     this.bound = true
 
     const handlers: Array<[MediaSessionAction, () => void]> = [
-      ['play', actions.play],
-      ['pause', actions.pause],
+      ['play', () => actions.play('media-session')],
+      ['pause', () => actions.pause('media-session')],
       ['previoustrack', actions.previous],
       ['nexttrack', actions.next],
       ['seekbackward', actions.previous],
       ['seekforward', actions.next],
-      ['stop', actions.pause],
+      ['stop', () => actions.pause('media-session-stop')],
     ]
 
     for (const [action, handler] of handlers) {

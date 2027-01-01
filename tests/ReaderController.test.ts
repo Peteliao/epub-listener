@@ -75,6 +75,7 @@ function batchFixture() {
     isPlaying: true,
     isLoading: false,
     playbackGeneration: 0,
+    aiLoadedVoiceId: 'zh-01',
     aiFallback: false,
     englishAiFallback: false,
     iosDevice: false,
@@ -107,6 +108,7 @@ function batchFixture() {
       pinCacheKeys: vi.fn(),
       preload: vi.fn(),
       hasClip: vi.fn(() => true),
+      peekClip: vi.fn(() => ({ sampleRate: 22050, duration: 1 })),
       requestClip: vi.fn(async (options: { text: string }) => ({
         sampleRate: 22050, duration: 1, text: options.text,
       })),
@@ -371,6 +373,61 @@ describe('ReaderController bilingual playback', () => {
 })
 
 describe('ReaderController continuous playback', () => {
+  it('hands a ready batch straight to speech without a keepalive bridge', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。'), unit(1, '第二句。')]
+    const running = reader.startBatch()
+    // The whole ready handoff runs synchronously before the first await.
+    expect(reader.aiSpeech.playBatch).toHaveBeenCalledTimes(1)
+    expect(reader.aiSpeech.keepAlive).not.toHaveBeenCalled()
+    await running
+    expect(reader.batch.positions).toEqual([0, 1])
+  })
+
+  it('only starts keepalive when the first clip has to wait for synthesis', async () => {
+    const reader = batchFixture()
+    reader.units = [unit(0, '第一句。')]
+    reader.aiSpeech.hasClip = vi.fn(() => false)
+    reader.aiSpeech.peekClip = vi.fn(() => null)
+    await reader.startBatch()
+    expect(reader.aiSpeech.keepAlive).toHaveBeenCalled()
+    expect(reader.aiSpeech.playBatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('defers next-batch preload until playback has really advanced', async () => {
+    const reader = batchFixture()
+    reader.units = [
+      unit(0, '第一句。'), unit(1, '第二句。'), unit(2, '第三句。'),
+      unit(3, '第四句。'), unit(4, '第五句。'), unit(5, '第六句。'),
+    ]
+    await reader.startBatch()
+    const handlers = batchHandlers(reader)
+    expect(reader.aiSpeech.preload).not.toHaveBeenCalled()
+    handlers.onProgress(0.2)
+    expect(reader.aiSpeech.preload).not.toHaveBeenCalled()
+    handlers.onProgress(0.3)
+    expect(reader.aiSpeech.preload).toHaveBeenCalledWith([
+      expect.objectContaining({ text: '第五句。' }),
+      expect.objectContaining({ text: '第六句。' }),
+    ])
+  })
+
+  it('skips hidden preload when enough audio is already buffered', async () => {
+    const visibility = vi
+      .spyOn(document, 'visibilityState', 'get')
+      .mockReturnValue('hidden')
+    const reader = batchFixture()
+    reader.units = [
+      unit(0, '第一句。'), unit(1, '第二句。'), unit(2, '第三句。'),
+      unit(3, '第四句。'), unit(4, '第五句。'), unit(5, '第六句。'),
+    ]
+    reader.aiSpeech.peekClip = vi.fn(() => ({ sampleRate: 22050, duration: 25 }))
+    await reader.startBatch()
+    batchHandlers(reader).onProgress(0.4)
+    expect(reader.aiSpeech.preload).not.toHaveBeenCalled()
+    visibility.mockRestore()
+  })
+
   it('merges the sentences that are already synthesized into one clip', async () => {
     const reader = batchFixture()
     reader.units = [unit(0, '第一句。'), unit(1, '第二句。'), unit(2, '第三句。')]
@@ -387,11 +444,13 @@ describe('ReaderController continuous playback', () => {
     const reader = batchFixture()
     reader.units = [unit(0, '第一句。'), unit(1, '第二句。'), unit(2, '第三句。')]
     reader.aiSpeech.hasClip = vi.fn(() => false)
+    reader.aiSpeech.peekClip = vi.fn(() => null)
     await reader.startBatch()
 
     const [buffer] = reader.aiSpeech.playBatch.mock.calls[0]
     expect(buffer.clips).toHaveLength(1)
     expect(reader.batch.positions).toEqual([0])
+    batchHandlers(reader).onProgress(0.4)
     expect(reader.aiSpeech.preload).toHaveBeenCalledWith([
       expect.objectContaining({ text: '第二句。' }),
       expect.objectContaining({ text: '第三句。' }),
@@ -558,6 +617,7 @@ describe('ReaderController continuous playback', () => {
   it('falls back to the per-sentence chain when synthesis fails', async () => {
     const reader = batchFixture()
     reader.units = [unit(0, '第一句。')]
+    reader.aiSpeech.peekClip = vi.fn(() => null)
     reader.aiSpeech.requestClip = vi.fn(async () => {
       throw new Error('合成失败')
     })
@@ -572,6 +632,7 @@ describe('ReaderController continuous playback', () => {
     const reader = batchFixture()
     reader.units = [unit(0, '第一句。')]
     const pending = deferred<unknown>()
+    reader.aiSpeech.peekClip = vi.fn(() => null)
     reader.aiSpeech.requestClip = vi.fn(() => pending.promise)
 
     const running = reader.startBatch()

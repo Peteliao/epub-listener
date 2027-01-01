@@ -6,6 +6,7 @@ import {
   createKeepAliveSamples,
   primeMediaForNavigation,
 } from '../src/core/tts/MediaAudioSink'
+import { flightRecorder } from '../src/core/system/FlightRecorder'
 
 let urlSeq = 0
 
@@ -163,7 +164,7 @@ describe('MediaAudioSink', () => {
     expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled()
     expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2)
     expect(onStart).toHaveBeenCalledTimes(1)
-    expect(sink.diagnostics).toMatchObject({ mode: 'media', state: 'playing' })
+    expect(sink.diagnostics).toMatchObject({ mode: 'media', state: 'starting' })
 
     sink.stop()
   })
@@ -206,7 +207,7 @@ describe('MediaAudioSink', () => {
 
     expect(onStart).toHaveBeenCalledTimes(1)
     expect(element().loop).toBe(false)
-    expect(sink.diagnostics.state).toBe('playing')
+    expect(sink.diagnostics.state).toBe('starting')
 
     finishClip(element())
     expect(onEnd).toHaveBeenCalledTimes(1)
@@ -406,7 +407,7 @@ describe('MediaAudioSink', () => {
     oldEnded(new Event('ended'))
     expect(firstEnd).not.toHaveBeenCalled()
     expect(secondEnd).not.toHaveBeenCalled()
-    expect(sink.diagnostics.state).toBe('playing')
+    expect(sink.diagnostics.state).toBe('starting')
 
     startClip(audio, 0.2)
     finishClip(audio)
@@ -432,7 +433,7 @@ describe('MediaAudioSink', () => {
     oldError(new Event('error'))
     expect(firstError).not.toHaveBeenCalled()
     expect(secondError).not.toHaveBeenCalled()
-    expect(sink.diagnostics.state).toBe('playing')
+    expect(sink.diagnostics.state).toBe('starting')
 
     // 新资源自己的 error 仍然走正常降级路径。
     media(audio).error = { code: 3 } as MediaError
@@ -936,5 +937,133 @@ describe('MediaAudioSink', () => {
     sink.release()
     expect(document.querySelector('audio')).toBeNull()
     cancelNavigationMedia()
+  })
+
+  it('reloads a blob clip stuck at HAVE_METADATA on the first start retry', () => {
+    vi.useFakeTimers()
+    flightRecorder.clear()
+    const sink = new MediaAudioSink()
+    sink.unlock()
+    sink.prepareSpeech()
+    const play = vi.mocked(HTMLMediaElement.prototype.play)
+    const pause = vi.mocked(HTMLMediaElement.prototype.pause)
+    const load = vi.mocked(HTMLMediaElement.prototype.load)
+    const onError = vi.fn()
+    sink.playBuffer(fakeBuffer(), { onError })
+
+    const audio = element()
+    // WebKit background failure: play() was accepted, but the element stays
+    // not-paused at HAVE_METADATA and currentTime 0 forever.
+    media(audio).paused = false
+    media(audio).currentTime = 0
+    setReadyState(audio, 1)
+    play.mockClear()
+    pause.mockClear()
+    load.mockClear()
+
+    vi.advanceTimersByTime(START_PROBE_MS)
+
+    expect(pause).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(play).toHaveBeenCalledTimes(1)
+    expect(sink.diagnostics.recoveries).toBe(1)
+    expect(onError).not.toHaveBeenCalled()
+    const retry = flightRecorder
+      .snapshot()
+      .filter((event) => event.k === 'sink:start-retry')
+      .at(-1)
+    expect(retry?.d).toMatchObject({
+      attempt: 1,
+      isBlob: true,
+      reloaded: true,
+      reloadReason: 'blob-stuck-metadata',
+      networkState: expect.any(Number),
+    })
+    expect(retry?.d).toHaveProperty('bufferedRanges')
+  })
+
+  it('ignores unlock while hidden and leaves the sink idle', () => {
+    const visibility = vi
+      .spyOn(document, 'visibilityState', 'get')
+      .mockReturnValue('hidden')
+    const sink = new MediaAudioSink()
+    sink.unlock('play')
+    expect(sink.diagnostics.state).toBe('idle')
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled()
+    visibility.mockRestore()
+    sink.release()
+  })
+
+  it('stops keepalive retries after NotAllowedError while hidden', async () => {
+    vi.useFakeTimers()
+    const visibility = vi
+      .spyOn(document, 'visibilityState', 'get')
+      .mockReturnValue('hidden')
+    const sink = new MediaAudioSink()
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValue(
+      new DOMException('play blocked', 'NotAllowedError'),
+    )
+    sink.startKeepAlive()
+    await vi.advanceTimersByTimeAsync(0)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(sink.diagnostics).toMatchObject({ mode: 'media', state: 'idle' })
+    const calls = vi.mocked(HTMLMediaElement.prototype.play).mock.calls.length
+    expect(calls).toBe(1)
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(calls)
+    visibility.mockRestore()
+    sink.release()
+  })
+
+  it('caps foreground keepalive retries', async () => {
+    vi.useFakeTimers()
+    const sink = new MediaAudioSink()
+    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValue(
+      new DOMException('play blocked', 'NotAllowedError'),
+    )
+    sink.unlock('play')
+    await vi.advanceTimersByTimeAsync(30_000)
+    // Initial attempt + MAX_KEEPALIVE_RETRIES (5) backoff attempts.
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(6)
+    sink.release()
+  })
+
+  it('clears a pending keepalive retry and resets its counter on a new unlock', async () => {
+    vi.useFakeTimers()
+    flightRecorder.clear()
+    const sink = new MediaAudioSink()
+    const play = vi.mocked(HTMLMediaElement.prototype.play)
+    play.mockRejectedValueOnce(new Error('keepalive-blocked'))
+    sink.unlock('first-tap')
+    await vi.advanceTimersByTimeAsync(0)
+    await Promise.resolve()
+    const first = flightRecorder
+      .snapshot()
+      .filter((event) => event.k === 'sink:keepalive-retry')
+    expect(first).toHaveLength(1)
+    expect(first[0]?.d?.retries).toBe(1)
+
+    // A new tap arrives before the 300ms backoff fires: the old timer must be
+    // dropped and the fresh attempt succeeds.
+    play.mockClear()
+    sink.unlock('second-tap')
+    expect(sink.diagnostics.state).toBe('keepalive')
+    expect(play).toHaveBeenCalledTimes(1)
+    // Only the new probe remains; the old 300ms retry timer was cleared.
+    expect(vi.getTimerCount()).toBe(1)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(play).toHaveBeenCalledTimes(1)
+    sink.stop('test')
+    play.mockRejectedValueOnce(new Error('keepalive-blocked'))
+    sink.startKeepAlive()
+    await vi.advanceTimersByTimeAsync(0)
+    await Promise.resolve()
+    const after = flightRecorder
+      .snapshot()
+      .filter((event) => event.k === 'sink:keepalive-retry')
+    expect(after.at(-1)?.d?.retries).toBe(1)
+    sink.release()
   })
 })
