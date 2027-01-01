@@ -49,6 +49,11 @@ const chineseVoices = computed(() =>
 const englishVoices = computed(() =>
   props.pack.voices.filter((voice) => voice.lang === 'en'),
 )
+// Adapter-per-voice packs pair each English line with its Chinese timbre, so
+// there is nothing to pick separately (unlike Hojo's independent cast).
+const englishFollowsChinese = computed(() =>
+  englishVoices.value.some((voice) => Boolean(voice.pairId)),
+)
 
 const title = computed(() =>
   isEnglish.value
@@ -172,7 +177,7 @@ function changeVariant(event: Event): void {
     </div>
 
     <div v-if="isBilingual" class="pack-options">
-      <label class="pack-option">
+      <label v-if="!englishFollowsChinese" class="pack-option">
         <span class="pack-option__label">英文声线</span>
         <span class="pack-select">
           <select
@@ -192,6 +197,9 @@ function changeVariant(event: Event): void {
           <span class="pack-select__caret" aria-hidden="true">⌄</span>
         </span>
       </label>
+      <p v-else class="pack-option-note">
+        英文声线随所选音色自动匹配，无需单独选择。
+      </p>
 
       <label v-if="pack.variants.length > 1" class="pack-option">
         <span class="pack-option__label">模型规格</span>

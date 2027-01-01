@@ -12,6 +12,7 @@ import {
 } from '@/types'
 
 const STORAGE_KEY = 'shusheng.settings.v1'
+const MILI_DEFAULT_VOICE_KEY = 'shusheng.mili-linxi-default.v1'
 const POCKET_RETURN_KEY = 'shusheng.pocket-return-theme.v1'
 const ENGINES: TtsEngine[] = ['system', 'sherpa']
 const PAUSE_PRESETS: PausePreset[] = ['compact', 'standard', 'relaxed']
@@ -194,10 +195,31 @@ function sanitize(raw: unknown): ReaderSettings {
   }
 }
 
+/**
+ * The mili light pack used to default to Suqing. Linxi is now the intended
+ * audiobook default, so a stored default-era choice moves to Linxi once; the
+ * marker then lets an explicit switch back to Suqing (or Luchuan) persist.
+ */
+function migrateMiliDefaultVoice(settings: ReaderSettings, hasStored: boolean): ReaderSettings {
+  try {
+    if (window.localStorage.getItem(MILI_DEFAULT_VOICE_KEY)) return settings
+    window.localStorage.setItem(MILI_DEFAULT_VOICE_KEY, '1')
+  } catch {
+    // Storage unavailable: fall through so a stored legacy blob still migrates.
+  }
+  if (!hasStored || settings.aiVoiceId !== 'mili-suqing') {
+    return settings
+  }
+  const next = { ...settings, aiVoiceId: DEFAULT_SETTINGS.aiVoiceId }
+  persistStoredSettings(next)
+  return next
+}
+
 function loadSettings(): ReaderSettings {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
-    return raw ? sanitize(JSON.parse(raw)) : { ...DEFAULT_SETTINGS }
+    const parsed = raw ? sanitize(JSON.parse(raw)) : { ...DEFAULT_SETTINGS }
+    return migrateMiliDefaultVoice(parsed, Boolean(raw))
   } catch {
     return { ...DEFAULT_SETTINGS }
   }

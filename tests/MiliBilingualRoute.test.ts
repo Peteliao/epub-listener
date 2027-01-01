@@ -4,31 +4,46 @@ import { splitLanguageSegments } from '../src/core/text/LanguageSegments'
 import { DEFAULT_SETTINGS, type ReaderSettings } from '../src/types'
 
 const PACK = 'mili-zh-suqing'
-const zhVoice = {
+const linxiVoice = {
+  id: 'mili-linxi',
+  lang: 'zh',
+  label: '林溪',
+  packId: PACK,
+  packName: 'mili 轻量',
+  engine: 'mili',
+  modelType: 'mili',
+  voiceFile: 'linxi.film.gguf',
+}
+const suqingVoice = {
   id: 'mili-suqing',
   lang: 'zh',
   label: '苏晴',
   packId: PACK,
-  packName: '苏晴 · 轻量',
+  packName: 'mili 轻量',
   engine: 'mili',
   modelType: 'mili',
+  voiceFile: 'suqing.film.gguf',
 }
-const enVoice = {
-  id: 'mili-suqing-en',
+const linxiEnVoice = {
+  id: 'mili-linxi-en',
   lang: 'en',
-  label: '苏晴',
+  label: '林溪',
   packId: PACK,
-  packName: '苏晴 · 轻量',
+  packName: 'mili 轻量',
   engine: 'mili',
   modelType: 'mili',
+  voiceFile: 'linxi.film.gguf',
+  pairId: 'mili-linxi',
 }
+const voices = [linxiVoice, suqingVoice, linxiEnVoice]
+const voiceById = new Map(voices.map((voice) => [voice.id, voice]))
 
 function fixture(settings: Partial<ReaderSettings> = {}) {
   const reader = Object.assign(Object.create(ReaderController.prototype), {
     settings: {
       ...DEFAULT_SETTINGS,
       engine: 'sherpa',
-      aiVoiceId: 'mili-suqing',
+      aiVoiceId: 'mili-linxi',
       aiEnglishVoiceId: 'kristin',
       englishAi: true,
       ...settings,
@@ -41,11 +56,15 @@ function fixture(settings: Partial<ReaderSettings> = {}) {
     englishAiFallback: false,
     aiRuntimeGeneration: 0,
     englishAiGeneration: 0,
+    aiInitPromise: null,
     englishAiInitPromise: null,
     playbackGeneration: 0,
     units: [],
     sentenceIndex: 0,
     speech: { supported: true },
+    aiLoadedPackId: null,
+    aiLoadedVoiceId: null,
+    aiLoadedOverlay: '',
     aiLoadedEnglishPackId: null,
     aiLoadedEnglishVoiceId: null,
     aiStatus: {
@@ -56,14 +75,15 @@ function fixture(settings: Partial<ReaderSettings> = {}) {
           id: PACK,
           phase: 'ready',
           lang: 'bi',
-          voices: [zhVoice, enVoice],
+          voices,
         },
       ],
       englishPack: null,
     },
     ai: {
-      getVoice: vi.fn((id: string) => (id === 'mili-suqing' ? zhVoice : null)),
-      getEnglishVoice: vi.fn(() => enVoice),
+      getVoice: vi.fn((id: string) => voiceById.get(id) ?? null),
+      getEnglishVoice: vi.fn(() => linxiEnVoice),
+      selectVoice: vi.fn(() => true),
       loadPack: vi.fn(async (id: string) => ({
         voiceId: id,
         packId: PACK,
@@ -78,6 +98,10 @@ function fixture(settings: Partial<ReaderSettings> = {}) {
       initEnglish: vi.fn(async () => undefined),
       unlock: vi.fn(),
       preload: vi.fn(),
+      release: vi.fn(),
+      releaseEnglish: vi.fn(),
+      setSpeaker: vi.fn(),
+      cancel: vi.fn(),
     },
   })
   return reader
@@ -156,11 +180,21 @@ describe('苏晴（mili）中英混读路由', () => {
     expect(order).toEqual(['zh', 'en', 'play'])
   })
 
-  it('loads the mili English voice from the same bilingual pack', async () => {
+  it('loads the paired mili English voice from the same bilingual pack', async () => {
     const reader = fixture()
     await reader.ensureEnglishAiReady()
-    expect(reader.ai.loadPack).toHaveBeenCalledWith('mili-suqing-en')
+    expect(reader.ai.loadPack).toHaveBeenCalledWith('mili-linxi-en')
     expect(reader.aiSpeech.initEnglish).toHaveBeenCalledTimes(1)
-    expect(reader.aiLoadedEnglishVoiceId).toBe('mili-suqing-en')
+    expect(reader.aiLoadedEnglishVoiceId).toBe('mili-linxi-en')
+  })
+
+  it('releases the runtime when switching to another mili voice adapter', () => {
+    const reader = fixture()
+    reader.aiSpeech.initialized = true
+    reader.aiLoadedVoiceId = 'mili-linxi'
+    reader.handleAiVoiceChange('mili-linxi', 'mili-suqing')
+    expect(reader.aiSpeech.release).toHaveBeenCalledTimes(1)
+    expect(reader.aiLoadedVoiceId).toBeNull()
+    expect(reader.aiSpeech.setSpeaker).not.toHaveBeenCalled()
   })
 })

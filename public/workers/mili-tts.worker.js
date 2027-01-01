@@ -131,7 +131,7 @@ async function handleInit(message) {
     typeof config.voice === 'string'
       ? config.voice
       : trunkFile
-        ? 'suqing.film.gguf'
+        ? 'linxi.film.gguf'
         : 'suqing.gguf',
   )
   const nextSignature = `${message.packId || ''}|${message.packVersion || ''}|${voiceFile.url}|${yomiFile.url}|${(trunkFile && trunkFile.url) || ''}|${message.runtimeVersion || ''}`

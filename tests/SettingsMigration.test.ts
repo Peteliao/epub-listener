@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useSettingsStore } from '../src/stores/settings'
 import { DEFAULT_SETTINGS } from '../src/types'
@@ -70,6 +71,31 @@ describe('shusheng.settings.v1 平滑迁移', () => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...DEFAULT_SETTINGS, dialogueGapMs: 5 }))
     setActivePinia(createPinia())
     expect(useSettingsStore().settings.dialogueGapMs).toBe(40)
+  })
+
+  it('旧默认音色「苏晴」首次加载迁移为「林溪」，之后再选苏晴会保留', async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ ...DEFAULT_SETTINGS, aiVoiceId: 'mili-suqing' }),
+    )
+    const store = useSettingsStore()
+    expect(store.settings.aiVoiceId).toBe('mili-linxi')
+    store.patch({ aiVoiceId: 'mili-suqing' })
+    await nextTick()
+    setActivePinia(createPinia())
+    expect(useSettingsStore().settings.aiVoiceId).toBe('mili-suqing')
+  })
+
+  it('未保存过设置的新环境直接使用新默认音色，且之后可选择其它音色', () => {
+    localStorage.clear()
+    setActivePinia(createPinia())
+    expect(useSettingsStore().settings.aiVoiceId).toBe('mili-linxi')
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ ...DEFAULT_SETTINGS, aiVoiceId: 'mili-luchuan' }),
+    )
+    setActivePinia(createPinia())
+    expect(useSettingsStore().settings.aiVoiceId).toBe('mili-luchuan')
   })
 
   it('patch 与 reset 都经过 sanitize，开关可逆', () => {

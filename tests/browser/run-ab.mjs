@@ -399,9 +399,9 @@ async function smoke(cdp, {
 
 
 /**
- * mili 轻量音色 smoke：不注入 aiVoiceId，验证新安装默认就是「苏晴 · 轻量」，
- * 在音色页下载音色包、开始朗读，并确认实际合成前端为 mili-v2；随后用粘贴朗读
- * 验证英文段落与中英混排也由同一苏晴音色包离线合成（不回落系统英文语音）。
+ * mili 轻量音色 smoke：不注入 aiVoiceId，验证新安装默认就是「林溪」（mili 轻量），
+ * 在音色页下载音色包、确认苏晴 / 陆川只能手动选择，开始朗读并确认实际合成前端
+ * 为 mili-v2；随后用粘贴朗读验证英文段落与中英混排也由同一音色包离线合成。
  */
 async function miliSmoke(cdp) {
   await cdp.send('Log.enable')
@@ -435,11 +435,11 @@ async function miliSmoke(cdp) {
   await cdp.evaluate(
     `Array.from(document.querySelectorAll('.tabs .tab')).find(b => b.textContent.includes('音色')).click()`,
   )
-  const cardSel = `Array.from(document.querySelectorAll('.voice-pack')).find(card => card.querySelector('h4')?.textContent?.trim() === '苏晴 · 轻量')`
+  const cardSel = `Array.from(document.querySelectorAll('.voice-pack')).find(card => card.querySelector('h4')?.textContent?.trim() === 'mili 轻量')`
   await waitForExpression(
     cdp,
     `Boolean(${cardSel})`,
-    '苏晴 · 轻量 音色卡片',
+    'mili 轻量 音色卡片',
     30_000,
   )
   const initial = await cdp.evaluate(`(() => {
@@ -447,15 +447,34 @@ async function miliSmoke(cdp) {
     return { selected: card.classList.contains('is-selected'), btn: card.querySelector('.pack-btn')?.textContent.replace(/\\s+/g, ' ').trim() ?? null,
       cards: Array.from(document.querySelectorAll('.voice-pack')).map(c => c.querySelector('h4')?.textContent?.trim()) }
   })()`)
-  if (!initial.selected) throw new Error(`默认音色不是苏晴 · 轻量：${JSON.stringify(initial)}`)
+  if (!initial.selected) throw new Error(`默认音色不是林溪（mili 轻量）：${JSON.stringify(initial)}`)
+  const chipLabels = `Array.from((${cardSel})?.querySelectorAll('.voice-chip') ?? []).map(chip => chip.querySelector('.voice-chip__label')?.textContent?.trim() ?? null)`
+  const activeChip = `(${cardSel})?.querySelector('.voice-chip.is-active .voice-chip__label')?.textContent?.trim() ?? null`
+  const initialVoices = await cdp.evaluate(`({ chips: ${chipLabels}, active: ${activeChip} })`)
+  if (JSON.stringify(initialVoices.chips) !== JSON.stringify(['林溪', '苏晴', '陆川'])) {
+    throw new Error(`音色列表异常：${JSON.stringify(initialVoices)}`)
+  }
+  if (initialVoices.active !== '林溪') {
+    throw new Error(`新安装默认音色不是林溪：${JSON.stringify(initialVoices)}`)
+  }
   await cdp.evaluate(`${cardSel}.querySelector('.pack-btn').click()`)
   await waitForExpression(
     cdp,
     `(${cardSel})?.querySelector('.pack-state')?.dataset.phase === 'ready'`,
-    '苏晴 · 轻量 音色包下载完成',
+    'mili 轻量 音色包下载完成',
     300_000,
   )
-  console.log('默认选中苏晴 · 轻量，音色包下载完成')
+  const clickVoiceChip = (label) =>
+    cdp.evaluate(
+      `Array.from(${cardSel}.querySelectorAll('.voice-chip')).find(chip => chip.querySelector('.voice-chip__label')?.textContent?.trim() === ${JSON.stringify(label)})?.click()`,
+    )
+  await clickVoiceChip('苏晴')
+  await waitForExpression(cdp, `${activeChip} === '苏晴'`, '手动选择苏晴', 15_000)
+  await clickVoiceChip('陆川')
+  await waitForExpression(cdp, `${activeChip} === '陆川'`, '手动选择陆川', 15_000)
+  await clickVoiceChip('林溪')
+  await waitForExpression(cdp, `${activeChip} === '林溪'`, '切回默认林溪', 15_000)
+  console.log('默认选中林溪，苏晴 / 陆川可手动选择，音色包下载完成')
   // 打开诊断面板（工具与高级 → 展开）后开始朗读。
   await cdp.evaluate(
     `Array.from(document.querySelectorAll('.tabs .tab')).find(b => b.textContent.includes('高级'))?.click()`,
@@ -511,11 +530,38 @@ async function miliSmoke(cdp) {
   if (errors.length) throw new Error(`页面出现 ${errors.length} 个未捕获异常`)
   if (!state.highlighted) throw new Error('朗读开始后没有正文高亮')
   if (state.engine !== '离线 AI') throw new Error(`实际朗读引擎异常：${state.engine}`)
-  if (state.voice !== '苏晴') throw new Error(`默认音色不是苏晴：${state.voice}`)
+  if (state.voice !== '林溪') throw new Error(`默认音色不是林溪：${state.voice}`)
   if (!state.frontend?.startsWith('mili-v2')) throw new Error(`前端诊断异常：${state.frontend}`)
   await cdp.evaluate(`document.querySelector('.play-btn').click()`)
 
-  // 中英混读 + 英文离线路由：同一苏晴音色包直接合成英文段落与中英混排，
+  // 手动切到苏晴会加载另一个 FiLM 适配器；确认仍能离线朗读，再切回默认林溪。
+  await cdp.evaluate(
+    `Array.from(document.querySelectorAll('.tabs .tab')).find(b => b.textContent.includes('音色'))?.click()`,
+  )
+  await waitForExpression(cdp, `Boolean(${cardSel})`, '切回音色页', 15_000)
+  await clickVoiceChip('苏晴')
+  await waitForExpression(cdp, `${activeChip} === '苏晴'`, '准备切换苏晴音色', 15_000)
+  await cdp.evaluate(`document.querySelector('.play-btn')?.click()`)
+  await waitForExpression(
+    cdp,
+    `document.querySelector('.play-btn')?.getAttribute('aria-label') === '暂停朗读'`,
+    '切换苏晴后开始朗读',
+    60_000,
+  )
+  await sleep(1_200)
+  if (
+    (await cdp.evaluate(
+      `document.querySelector('.play-btn')?.getAttribute('aria-label')`,
+    )) !== '暂停朗读'
+  ) {
+    throw new Error('切换到苏晴后朗读中断')
+  }
+  await cdp.evaluate(`document.querySelector('.play-btn')?.click()`)
+  await clickVoiceChip('林溪')
+  await waitForExpression(cdp, `${activeChip} === '林溪'`, '朗读后切回林溪', 15_000)
+  console.log('手动切换到苏晴可正常朗读，再切回默认林溪')
+
+  // 中英混读 + 英文离线路由：同一 mili 音色包直接合成英文段落与中英混排，
   // 不依赖 Kristin 或系统英文语音。用粘贴朗读塞入一段英中混合文本验证。
   await cdp.send('Page.navigate', { url: `${ORIGIN}/?lab=1` })
   await waitForExpression(
@@ -618,7 +664,7 @@ async function miliSmoke(cdp) {
   if (bilingual.engine !== '离线 AI') {
     throw new Error(`英文段落没有走离线 AI 音色：${bilingual.engine}`)
   }
-  if (bilingual.voice !== '苏晴') throw new Error(`英文段落音色异常：${bilingual.voice}`)
+  if (bilingual.voice !== '林溪') throw new Error(`英文段落音色异常：${bilingual.voice}`)
   if (!bilingual.englishVoice?.startsWith('24.00 kHz')) {
     throw new Error(`英文声线采样率异常：${bilingual.englishVoice}`)
   }

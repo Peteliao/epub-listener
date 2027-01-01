@@ -29,6 +29,8 @@ const manifest = JSON.parse(
       speakerId: number
       sampleRate: number
       lang?: string
+      file?: string
+      pairId?: string
     }>
     files: Array<{ name: string; url: string; bytes: number; sha256: string }>
   }>
@@ -45,54 +47,63 @@ function checkFile(entry: { url: string; bytes: number; sha256: string }) {
   expect(sha256(bytes)).toBe(entry.sha256)
 }
 
-describe('mili 轻量音色包（苏晴）', () => {
+describe('mili 轻量音色包（林溪 / 苏晴 / 陆川）', () => {
   const pack = manifest.packs.find((item) => item.id === 'mili-zh-suqing')!
+  const zhVoices = pack.voices.filter((voice) => voice.lang === 'zh')
+  const enVoices = pack.voices.filter((voice) => voice.lang === 'en')
 
-  it('is the default offline lightweight voice on new installs', () => {
-    expect(DEFAULT_SETTINGS.aiVoiceId).toBe('mili-suqing')
+  it('defaults new installs to 林溪 and keeps the other two as manual choices', () => {
+    expect(DEFAULT_SETTINGS.aiVoiceId).toBe('mili-linxi')
     expect(pack).toMatchObject({
       engine: 'mili',
       lang: 'bi',
-      name: '苏晴 · 轻量',
+      name: 'mili 轻量',
       license: { label: 'Apache-2.0', commercialUse: true },
       model: {
         type: 'mili',
-        config: { yomi: 'yomi.gguf', trunk: 'trunk.gguf', voice: 'suqing.film.gguf' },
+        config: { yomi: 'yomi.gguf', trunk: 'trunk.gguf', voice: 'linxi.film.gguf' },
       },
     })
-    expect(pack.voices).toEqual([
-      expect.objectContaining({
-        id: 'mili-suqing',
-        lang: 'zh',
-        label: '苏晴',
-        speakerId: 0,
-        sampleRate: 24000,
-      }),
-      expect.objectContaining({
-        id: 'mili-suqing-en',
-        lang: 'en',
-        label: '苏晴',
-        speakerId: 0,
-        sampleRate: 24000,
-      }),
+    expect(zhVoices.map((voice) => voice.id)).toEqual([
+      'mili-linxi',
+      'mili-suqing',
+      'mili-luchuan',
     ])
+    expect(zhVoices.map((voice) => voice.label)).toEqual(['林溪', '苏晴', '陆川'])
+    // The first Chinese voice is the one the download button falls back to.
+    expect(zhVoices[0]!.id).toBe(DEFAULT_SETTINGS.aiVoiceId)
+    for (const voice of pack.voices) {
+      expect(voice).toMatchObject({ speakerId: 0, sampleRate: 24000 })
+    }
   })
 
-  it('offers English through the same Suqing pack without extra downloads', () => {
-    const english = pack.voices.find((voice) => voice.id === 'mili-suqing-en')!
-    expect(english.lang).toBe('en')
-    expect(english.label).toBe(pack.voices.find((voice) => voice.id === 'mili-suqing')!.label)
-    expect(DEFAULT_SETTINGS.englishAi).toBe(true)
+  it('maps each voice to its FiLM adapter and pairs English with the same timbre', () => {
+    expect(enVoices.map((voice) => voice.id)).toEqual([
+      'mili-linxi-en',
+      'mili-suqing-en',
+      'mili-luchuan-en',
+    ])
+    for (const zh of zhVoices) {
+      const en = enVoices.find((voice) => voice.pairId === zh.id)
+      expect(en, `missing English line for ${zh.id}`).toBeDefined()
+      expect(en!.label).toBe(zh.label)
+      expect(en!.file).toBe(zh.file)
+      expect(zh.file).toMatch(/\.film\.gguf$/)
+      expect(pack.files.some((file) => file.name === zh.file)).toBe(true)
+    }
   })
 
-  it('ships only Suqing plus the shared yomi model and keeps the pack small', () => {
+  it('ships three light adapters plus the shared trunk and yomi model', () => {
     expect(pack.files.map((file) => file.name)).toEqual([
       'yomi.gguf',
       'trunk.gguf',
+      'linxi.film.gguf',
       'suqing.film.gguf',
+      'luchuan.film.gguf',
     ])
     expect(pack.version).toBe('2026.12.31')
     expect(pack.files.reduce((sum, file) => sum + file.bytes, 0)).toBe(pack.totalBytes)
+    expect(pack.totalBytes).toBe(7423712)
     expect(pack.totalBytes).toBeLessThan(8 * 1024 * 1024)
     for (const file of pack.files) checkFile(file)
   })

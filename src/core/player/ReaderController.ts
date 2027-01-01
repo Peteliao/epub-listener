@@ -860,14 +860,20 @@ export class ReaderController {
     this.ai.selectVoice(nextId)
     this.aiFallback = false
 
+    const adapterChanged =
+      (previousVoice?.voiceFile ?? null) !== (nextVoice.voiceFile ?? null)
     if (
       this.aiSpeech.initialized &&
       previousVoice?.engine === nextVoice.engine &&
-      previousVoice.packId === nextVoice.packId
+      previousVoice.packId === nextVoice.packId &&
+      !adapterChanged
     ) {
       this.aiSpeech.setSpeaker(nextVoice.speakerId)
       this.aiLoadedVoiceId = nextVoice.id
-    } else if (previousVoice?.engine !== nextVoice.engine) {
+    } else if (previousVoice?.engine !== nextVoice.engine || adapterChanged) {
+      // A different engine or a different FiLM adapter (mili per-voice packs)
+      // needs a fresh worker load; keeping the old adapter would speak the
+      // previous voice while the UI claims the new one.
       this.releaseAiRuntime()
     }
 

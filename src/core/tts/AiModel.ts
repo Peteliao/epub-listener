@@ -38,6 +38,10 @@ export interface AiVoiceStatus {
   lang: AiPackLang
   engine: AiEngine
   modelType: AiModelType
+  /** Per-voice model adapter file inside a shared runtime pack (mili FiLM). */
+  voiceFile?: string
+  /** Chinese voice this English line belongs to (paired bilingual timbre). */
+  pairId?: string
   commercialUse: boolean
   licenseLabel: string
 }
@@ -187,6 +191,10 @@ interface ManifestVoice {
   label: string
   description?: string
   lang?: AiPackLang
+  /** Adapter file for engines that hot-swap voice adapters (mili FiLM). */
+  file?: string
+  /** Chinese voice this English line follows (paired bilingual timbre). */
+  pairId?: string
 }
 
 interface ManifestVariant {
@@ -401,7 +409,11 @@ function isManifestVoice(value: unknown): value is ManifestVoice {
     typeof voice.label === 'string' &&
     voice.label.length > 0 &&
     (voice.description === undefined || typeof voice.description === 'string') &&
-    (voice.lang === undefined || voice.lang === 'zh' || voice.lang === 'en')
+    (voice.lang === undefined || voice.lang === 'zh' || voice.lang === 'en') &&
+    (voice.file === undefined ||
+      (typeof voice.file === 'string' && voice.file.length > 0)) &&
+    (voice.pairId === undefined ||
+      (typeof voice.pairId === 'string' && voice.pairId.length > 0))
   )
 }
 
@@ -494,6 +506,30 @@ function isManifestPack(value: unknown): value is ManifestPack {
       }
       if (!voices.some((voice) => voice.lang === 'zh')) return false
       if (!voices.some((voice) => voice.lang === 'en')) return false
+    }
+    // Adapter-per-voice packs name files that must actually ship in the pack.
+    // Every mili voice is one FiLM adapter; English lines may pair with a
+    // Chinese voice so switching the Chinese timbre also switches English.
+    if (voices.some((voice) => !voice.file)) return false
+    if (
+      voices.some(
+        (voice) =>
+          voice.file !== undefined &&
+          !files.some((file) => file.name === voice.file),
+      )
+    ) {
+      return false
+    }
+    if (
+      voices.some(
+        (voice) =>
+          voice.pairId !== undefined &&
+          !voices.some(
+            (candidate) => candidate.id === voice.pairId && candidate.lang === 'zh',
+          ),
+      )
+    ) {
+      return false
     }
     const fileBytes = files.reduce((total, file) => total + file.bytes, 0)
     return fileBytes === pack.totalBytes
@@ -713,7 +749,7 @@ export class AiModelManager {
   private persisted = false
   private lastProgressAt = 0
 
-  constructor(selectedVoiceId = 'mili-suqing', selectedEnglishVoiceId = 'kristin') {
+  constructor(selectedVoiceId = 'mili-linxi', selectedEnglishVoiceId = 'kristin') {
     this.selectedVoiceId = selectedVoiceId
     this.selectedEnglishVoiceId = selectedEnglishVoiceId
     this.status.supported = supportsAi()
@@ -952,6 +988,9 @@ export class AiModelManager {
         : {}),
     }))
 
+    const modelConfig = { ...pack.model.config }
+    if (voice.voiceFile) modelConfig.voice = voice.voiceFile
+
     const common = {
       engine,
       runtimeBaseUrl: runtimeRoot.href,
@@ -967,7 +1006,7 @@ export class AiModelManager {
       voiceLabel: voice.label,
       model: {
         type: pack.model.type,
-        config: pack.model.config,
+        config: modelConfig,
         ruleFsts: pack.model.ruleFsts ?? [],
         ...(pack.model.warmupText ? { warmupText: pack.model.warmupText } : {}),
       },
@@ -1390,6 +1429,8 @@ export class AiModelManager {
           lang: voiceLangOf(pack, voice),
           engine: packEngine(pack),
           modelType: pack.model!.type,
+          ...(voice.file ? { voiceFile: voice.file } : {}),
+          ...(voice.pairId ? { pairId: voice.pairId } : {}),
           commercialUse: pack.license.commercialUse,
           licenseLabel: pack.license.label,
         }
@@ -1444,9 +1485,10 @@ export class AiModelManager {
     const current = this.voiceStatus(this.selectedVoiceId)
     const currentPack = current ? this.packDefinition(current.packId) : null
     if (currentPack) {
-      const paired = currentPack.voices.find(
-        (voice) => voiceLangOf(currentPack, voice) === 'en',
-      )
+      const paired = this.pairedEnglishVoice(currentPack, current) ??
+        currentPack.voices.find(
+          (voice) => voiceLangOf(currentPack, voice) === 'en',
+        )
       if (paired) return this.voiceStatus(paired.id)
     }
     for (const pack of manifest.packs) {
@@ -1460,10 +1502,38 @@ export class AiModelManager {
     return null
   }
 
+  /** English line explicitly paired with this Chinese voice, if any. */
+  private pairedEnglishVoice(
+    pack: ManifestPack,
+    chinese: AiVoiceStatus | null,
+  ): ManifestVoice | null {
+    if (!chinese) return null
+    return (
+      pack.voices.find(
+        (voice) =>
+          voiceLangOf(pack, voice) === 'en' && voice.pairId === chinese.id,
+      ) ?? null
+    )
+  }
+
   private ensureSelectedEnglishVoice(): void {
+    const current = this.voiceStatus(this.selectedVoiceId)
+    const currentPack = current ? this.packDefinition(current.packId) : null
+    const paired = currentPack
+      ? this.pairedEnglishVoice(currentPack, current)
+      : null
     const selected = this.voiceStatus(this.selectedEnglishVoiceId)
-    if (selected && this.englishVoiceAllowed(selected)) return
-    this.selectedEnglishVoiceId = this.defaultEnglishVoice()?.id ?? ''
+    if (selected && this.englishVoiceAllowed(selected)) {
+      // In adapter-per-voice packs the English line follows the Chinese timbre.
+      if (paired && selected.id !== paired.id) {
+        this.selectedEnglishVoiceId = paired.id
+      }
+      return
+    }
+    this.selectedEnglishVoiceId =
+      (paired ? this.voiceStatus(paired.id) : null)?.id ??
+      this.defaultEnglishVoice()?.id ??
+      ''
   }
 
   private markPackMissing(pack: ManifestPack, downloadedBytes: number): void {
