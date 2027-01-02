@@ -1,7 +1,7 @@
 // lvdou-tts offline worker (classic worker, no imports).
 //
-// Runs 绿豆 TTS (lvdou-tts by di404) fully in the browser: a 12 KB pinyin G2P
-// WASM model turns Hanzi into tone-numbered pinyin, then the 89 KB LVD2 model
+// Runs 绿豆 TTS (lvdou-tts by di404) fully in the browser: a 49 KB dictionary-backed
+// pinyin G2P WASM model turns Hanzi into tone-numbered pinyin, then the 89 KB LVD2 model
 // plans durations/pitch and renders 24 kHz speech. Audio is returned as raw
 // Float32 PCM, mirroring the protocol used by the sherpa and mili workers.
 //
@@ -273,7 +273,7 @@ async function handleInit(message) {
   )
   const g2pFile = findFile(
     files,
-    typeof config.g2p === 'string' ? config.g2p : 'g2p.zg2u',
+    typeof config.g2p === 'string' ? config.g2p : 'g2p-dict.zg2u',
   )
   const ttsRuntime = findRuntimeFile(runtimeFiles, /lvdou\.wasm(?:$|\?)/, '语音模块')
   const g2pRuntime = findRuntimeFile(runtimeFiles, /g2p\.wasm(?:$|\?)/, '拼音模块')

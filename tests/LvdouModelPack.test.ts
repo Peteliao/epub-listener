@@ -87,7 +87,7 @@ describe('AiModelManager 绿豆音色包接入', () => {
         packId: 'lvdou-zh-89kb',
       }),
     ])
-    expect(pack!.totalBytes).toBe(99800 + 32194)
+    expect(pack!.totalBytes).toBe(139367 + 34339)
 
     expect(manager.selectVoice('lvdou')).toBe(true)
     expect(manager.getVoice('lvdou')).toMatchObject({ engine: 'lvdou', lang: 'zh' })
@@ -101,11 +101,11 @@ describe('AiModelManager 绿豆音色包接入', () => {
       packId: 'lvdou-zh-89kb',
       voiceId: 'lvdou',
       sampleRate: 24000,
-      model: { type: 'lvdou', config: { model: 'lvdou.lvd', g2p: 'g2p.zg2u' } },
+      model: { type: 'lvdou', config: { model: 'lvdou.lvd', g2p: 'g2p-dict.zg2u' } },
     })
     expect(config.runtimeFiles?.map((file) => file.name)).toEqual(['lvdou.wasm', 'g2p.wasm'])
     expect(config.runtimeFiles?.every((file) => file.url.startsWith('http'))).toBe(true)
-    expect(config.files.map((file) => file.name)).toEqual(['lvdou.lvd', 'g2p.zg2u'])
+    expect(config.files.map((file) => file.name)).toEqual(['lvdou.lvd', 'g2p-dict.zg2u'])
     // 绿豆自带 G2P 模型，不携带应用读音覆盖表。
     expect(config.lexiconOverlay).toBeUndefined()
   })

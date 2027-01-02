@@ -58,12 +58,12 @@ describe('绿豆 TTS 音色包（lvdou-zh-89kb）', () => {
       engine: 'lvdou',
       lang: 'zh',
       name: '绿豆 TTS',
-      version: '2027.01.01.1',
+      version: '2027.01.02.1',
       baseUrl: 'models/lvdou-zh-89kb/',
       license: { label: '仅限非商业', commercialUse: false },
       model: {
         type: 'lvdou',
-        config: { model: 'lvdou.lvd', g2p: 'g2p.zg2u' },
+        config: { model: 'lvdou.lvd', g2p: 'g2p-dict.zg2u' },
       },
     })
     expect(pack.license.url).toContain('lvdou-tts')
@@ -80,9 +80,9 @@ describe('绿豆 TTS 音色包（lvdou-zh-89kb）', () => {
   })
 
   it('ships the voice and pinyin models with verifiable bytes and hashes', () => {
-    expect(pack.files.map((file) => file.name)).toEqual(['lvdou.lvd', 'g2p.zg2u'])
-    expect(pack.files.map((file) => file.bytes)).toEqual([89163, 10637])
-    expect(pack.totalBytes).toBe(99800)
+    expect(pack.files.map((file) => file.name)).toEqual(['lvdou.lvd', 'g2p-dict.zg2u'])
+    expect(pack.files.map((file) => file.bytes)).toEqual([89163, 50204])
+    expect(pack.totalBytes).toBe(139367)
     expect(pack.files.reduce((sum, file) => sum + file.bytes, 0)).toBe(pack.totalBytes)
     for (const file of pack.files) checkFile(file)
     expect(readFileSync(resolve(root, 'public/models/lvdou-zh-89kb/NOTICE'), 'utf8')).toContain(
@@ -96,9 +96,9 @@ describe('绿豆 TTS 音色包（lvdou-zh-89kb）', () => {
       'lvdou.wasm',
       'g2p.wasm',
     ])
-    expect(manifest.lvdouRuntime?.version).toBe('lvdou-web-2027.01.01.1')
-    expect(manifest.lvdouRuntime?.files.map((file) => file.bytes)).toEqual([16114, 16080])
-    expect(manifest.lvdouRuntime?.bytes).toBe(32194)
+    expect(manifest.lvdouRuntime?.version).toBe('lvdou-web-2027.01.02.1')
+    expect(manifest.lvdouRuntime?.files.map((file) => file.bytes)).toEqual([16114, 18225])
+    expect(manifest.lvdouRuntime?.bytes).toBe(34339)
     for (const file of manifest.lvdouRuntime!.files) checkFile(file)
     expect(readFileSync(resolve(root, 'public/lvdou/LICENSE'), 'utf8')).toContain('MIT License')
   })
@@ -188,7 +188,7 @@ function workerRuntime() {
     packId: pack.id,
     packVersion: pack.version,
     runtimeVersion: manifest.lvdouRuntime!.version,
-    cacheName: 'shusheng-tts-model-lvdou-zh-89kb-2027.01.01.1',
+    cacheName: 'shusheng-tts-model-lvdou-zh-89kb-2027.01.02.1',
     model: pack.model,
     files: pack.files.map(absolute),
     runtimeFiles: manifest.lvdouRuntime!.files.map(absolute),
@@ -229,6 +229,40 @@ async function ready(worker: Runtime): Promise<void> {
 }
 
 describe('绿豆 TTS Worker（真实 WASM）', () => {
+  it('resolves polyphones with the dictionary G2P model', async () => {
+    const g2pWasm = readFileSync(resolve(root, 'public/lvdou/runtime/g2p.wasm'))
+    const g2pBytes = readFileSync(resolve(root, 'public/models/lvdou-zh-89kb/g2p-dict.zg2u'))
+    const { instance } = await WebAssembly.instantiate(g2pWasm, {})
+    const ex = instance.exports as unknown as {
+      memory: WebAssembly.Memory
+      wasm_reset_all: () => void
+      wasm_reset: () => void
+      wasm_alloc: (size: number) => number
+      g2p_load: (ptr: number, size: number) => number
+      g2p_convert: (ptr: number) => number
+      g2p_out_ptr: () => number
+    }
+    ex.wasm_reset_all()
+    const modelPtr = ex.wasm_alloc(g2pBytes.length)
+    new Uint8Array(ex.memory.buffer, modelPtr, g2pBytes.length).set(g2pBytes)
+    expect(ex.g2p_load(modelPtr, g2pBytes.length)).toBeTruthy()
+
+    const text = '总统府，恐吓，吐血，重读，茶几。'
+    ex.wasm_reset()
+    const bytes = new TextEncoder().encode(text)
+    const ptr = ex.wasm_alloc(bytes.length + 1)
+    const mem = new Uint8Array(ex.memory.buffer)
+    mem.set(bytes, ptr)
+    mem[ptr + bytes.length] = 0
+    const length = ex.g2p_convert(ptr)
+    const reading = new TextDecoder().decode(
+      new Uint8Array(ex.memory.buffer, ex.g2p_out_ptr(), length),
+    )
+    expect(reading.trim()).toBe(
+      'zong2 tong2 fu3 _ kong3 he4 _ tu4 xie3 _ chong2 du2 _ cha2 ji1 _',
+    )
+  })
+
   it('initializes both WASM modules and synthesizes 24 kHz speech from Hanzi', async () => {
     const worker = workerRuntime()
     await ready(worker)

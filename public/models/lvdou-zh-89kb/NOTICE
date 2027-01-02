@@ -1,12 +1,12 @@
 绿豆 TTS 模型授权说明（lvdou-zh-89kb）
 ======================================
 
-本目录中的语音模型（lvdou.lvd，89,163 字节）与拼音模型（g2p.zg2u，10,637 字节）
+本目录中的语音模型（lvdou.lvd，89,163 字节）与拼音模型（g2p-dict.zg2u，50,204 字节）
 来自 di404/lvdou-tts（拼音模型原型源自 di404/zhima-tts），适用上游 MODEL_LICENSE：
 
-- 来源：https://github.com/di404/lvdou-tts （models/lvdou-89kb.lvd、web/models/lvdou.lvd、web/models/g2p.zg2u）
-- 拼音模型原型：https://github.com/di404/zhima-tts （zhima-g2p 拼音模型，由 lvdou-tts 继续修复多音字与变调规则）
-- 抓取版本：2027-01-01（lvdou-tts commit 385eb2d，zhima-tts commit 2a0896a）
+- 来源：https://github.com/di404/lvdou-tts （models/lvdou-89kb.lvd、web/models/lvdou.lvd、web/models/g2p-dict.zg2u）
+- 拼音模型原型：https://github.com/di404/zhima-tts （zhima-g2p 拼音模型，由 lvdou-tts 继续修复多音字与变调规则，并加入词表版）
+- 抓取版本：2027-01-02（lvdou-tts commit 2f427a5，zhima-tts commit 2a0896a）
 - 上游许可：源码与文档为 MIT；语音模型、拼音模型及其网页副本不属于 MIT 授权范围。
 
 ## 语音模型 / Voice models
